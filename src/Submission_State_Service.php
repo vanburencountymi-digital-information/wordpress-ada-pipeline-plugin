@@ -47,6 +47,16 @@ class Submission_State_Service {
 	public const BADGE_RED         = 'red';
 
 	/**
+	 * The badges a finished result leaves on a file. The one definition of "has a result".
+	 */
+	private const RESULT_BADGES = array(
+		self::BADGE_DARK_GREEN,
+		self::BADGE_LIGHT_GREEN,
+		self::BADGE_YELLOW,
+		self::BADGE_RED,
+	);
+
+	/**
 	 * Stamp written by the county adapter before this plugin tracked it. Read as a fallback so
 	 * files already in flight when this shipped are not treated as free. Remove it once the
 	 * county adapter no longer writes it (DIC-2410) and a STALE_AFTER_SECONDS window has passed.
@@ -323,6 +333,16 @@ class Submission_State_Service {
 	}
 
 	/**
+	 * Whether a badge is one a finished result leaves.
+	 *
+	 * @param string $badge A badge key, or '' for none.
+	 * @return bool True for dark-green, light-green, yellow and red.
+	 */
+	public static function is_result_badge( string $badge ): bool {
+		return in_array( $badge, self::RESULT_BADGES, true );
+	}
+
+	/**
 	 * Runs one submit with the right to be the only one, or does nothing.
 	 *
 	 * Checks has_pending_job(), not is_in_flight(): the caller's own claim and its own queued
@@ -506,7 +526,8 @@ class Submission_State_Service {
 	 * between the two writes (or a crash) can't see a half-marked file as free. A stamp with the old
 	 * badge is harmless when the stamp is now. A retry's stamp is a future time, so a crash between
 	 * the two writes can leave a queued file counting as in flight, with no retry scheduled, until
-	 * then. That narrow window is accepted for now (DIC-2312 decides the guarded entry point).
+	 * then. That narrow window is accepted. The bulk command (DIC-2312) submits directly and never
+	 * queues a file, so it does not widen it.
 	 *
 	 * @param int      $attachment_id The attachment.
 	 * @param int|null $at            Unix time to record; now if omitted.

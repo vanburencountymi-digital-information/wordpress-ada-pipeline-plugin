@@ -185,6 +185,30 @@ class SubmissionStateServiceTest extends TestCase
     }
 
     /**
+     * @dataProvider result_badge_cases
+     */
+    public function test_only_the_four_result_badges_mean_the_file_has_a_result(string $badge, bool $expected): void
+    {
+        $this->assertSame($expected, Submission_State_Service::is_result_badge($badge));
+    }
+
+    public function result_badge_cases(): array
+    {
+        return [
+            'dark green' => [Submission_State_Service::BADGE_DARK_GREEN, true],
+            'light green' => [Submission_State_Service::BADGE_LIGHT_GREEN, true],
+            'yellow' => [Submission_State_Service::BADGE_YELLOW, true],
+            'red' => [Submission_State_Service::BADGE_RED, true],
+            'queued' => [Submission_State_Service::BADGE_QUEUED, false],
+            'retrying' => [Submission_State_Service::BADGE_RETRYING, false],
+            'pending' => [Submission_State_Service::BADGE_PENDING, false],
+            'error' => [Submission_State_Service::BADGE_ERROR, false],
+            'none' => ['', false],
+            'something else' => ['purple', false],
+        ];
+    }
+
+    /**
      * @dataProvider first_try_badges
      */
     public function test_a_first_try_is_awaited_only_by_a_queued_or_unmarked_file(string $badge, bool $expected): void

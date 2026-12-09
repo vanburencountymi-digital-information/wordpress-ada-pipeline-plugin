@@ -103,6 +103,27 @@ Hover over the dot for the same information as text.
   color/label maps from the table above, as PHP arrays keyed by badge state. Public so they can be read directly and repurposed, extended, etc.
   (e.g. `county-ada-pipeline-adapter`'s Document-edit-screen metabox does this).
 
+## Fetching finished results in bulk
+
+`wp ada-remediation sync-results` asks the pipeline for the finished result of each file in a batch,
+and never starts a new job. A file with no finished result is reported as "not imported" and left
+alone. A file that already has a result here is counted and not sent again.
+
+```
+wp ada-remediation sync-results <source> --limit=10 --dry-run   # see what would happen
+wp ada-remediation sync-results <source> --limit=10             # do it
+wp ada-remediation sync-results <source> --limit=10 --after-id=1234   # the next batch
+wp ada-remediation sync-results --ids=12,15,40                  # an exact list
+```
+
+- Files come from a source another plugin registers (see `ada_remediation_bulk_sources` above), lowest
+  ID first, so the same options pick the same files. To repeat an exact batch, keep its IDs and use
+  `--ids`.
+- A source needs `--limit=<number>` or `--all`, so a forgotten `--limit` can't start a huge run.
+- It stops at once if the pipeline's rate limit is reached, and after `--max-failures` (default 5)
+  failures in a row. It then prints the `--after-id` to carry on from.
+- `--sleep=<seconds>` waits between files. The exit code is 1 if any file failed or it stopped early.
+
 ## Testing
 
 ```
