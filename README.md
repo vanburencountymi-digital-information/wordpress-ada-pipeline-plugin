@@ -85,9 +85,14 @@ Hover over the dot for the same information as text.
   automatically submitting a PDF on upload, e.g. if your own code calls `submit_attachment()` from a
   richer hook instead.
 - `ada_remediation_bulk_sources` (filter, `array`) — add a named list of attachments for a bulk
-  command to work through: `$sources['documents'] = fn( array $args ): array => [ 12, 15 ];`. The
-  function returns attachment IDs, at most `$args['limit']` of them when it is set, so a command can
-  work in small batches. With no source registered, a bulk command selects nothing.
+  command to work through: `$sources['myplugin_documents'] = fn( array $args ): array => [ 12, 15 ];`.
+  Use a name starting with your plugin's, so two plugins can't overwrite each other. The function
+  returns attachment IDs **from lowest to highest, each once**, and only IDs above `$args['after_id']`
+  when it is set. It must sort before it applies `$args['limit']`, so "the first ten" is the same ten
+  every time; the plugin throws if the order is wrong. If you put `after_id` in a SQL query, use
+  `$wpdb->prepare()`. Work in batches by passing `limit`, then
+  `after_id` = the last ID of the batch before. With no source registered, a bulk command selects
+  nothing.
 - `ada_remediation_result` (action, `int $attachment_id, array $result`) — fires once per processed
   webhook, after the badge is updated. `$result` includes `status`, `badge`, `pipeline_version`,
   `verification_results`, and `download_url` (the remediated file, when one exists).

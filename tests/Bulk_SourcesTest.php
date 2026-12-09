@@ -107,7 +107,7 @@ class Bulk_SourcesTest extends TestCase
     /**
      * @dataProvider returned_ids
      */
-    public function test_attachment_ids_are_whole_positive_numbers_without_repeats(array $returned, array $expected): void
+    public function test_attachment_ids_are_whole_positive_numbers(array $returned, array $expected): void
     {
         $this->register(array('documents' => static fn (array $args): array => $returned));
 
@@ -118,9 +118,8 @@ class Bulk_SourcesTest extends TestCase
     {
         return [
             'none' => [array(), array()],
-            'ints kept in order' => [array(9, 3, 7), array(9, 3, 7)],
-            'strings from the database become ints' => [array('12', '5'), array(12, 5)],
-            'a repeat is dropped, the first one kept' => [array(4, 8, 4, '8'), array(4, 8)],
+            'ints kept in order' => [array(3, 7, 9), array(3, 7, 9)],
+            'strings from the database become ints' => [array('5', '12'), array(5, 12)],
         ];
     }
 
@@ -154,13 +153,6 @@ class Bulk_SourcesTest extends TestCase
 
         $this->assertSame(5, $seen[Bulk_Sources::ARG_LIMIT]);
         $this->assertSame('pending', $seen['status'], 'Other arguments pass through untouched.');
-    }
-
-    public function test_the_limit_counts_ids_kept_not_ids_returned(): void
-    {
-        $this->register(array('documents' => static fn (array $args): array => array(1, '1', 2, 2, 3)));
-
-        $this->assertSame(array(1, 2), Bulk_Sources::attachment_ids('documents', array(Bulk_Sources::ARG_LIMIT => 2)));
     }
 
     public function test_without_a_limit_every_id_comes_back(): void
@@ -197,6 +189,135 @@ class Bulk_SourcesTest extends TestCase
             'zero' => [0],
             'negative' => [-1],
             'text' => ['many'],
+            'a fraction' => [2.5],
+            'null' => [null],
+        ];
+    }
+
+    /**
+     * @dataProvider out_of_order_ids
+     */
+    public function test_a_source_that_does_not_return_ids_in_ascending_order_is_refused_loudly(array $returned): void
+    {
+        $this->register(array('documents' => static fn (array $args): array => $returned));
+
+        $this->expectException(\UnexpectedValueException::class);
+        $this->expectExceptionMessage('ascending');
+
+        Bulk_Sources::attachment_ids('documents');
+    }
+
+    public function out_of_order_ids(): array
+    {
+        return [
+            'descending' => [array(9, 3, 7)],
+            'a repeat next to itself' => [array(4, 4, 8)],
+            'a repeat later on' => [array(4, 8, '4')],
+            'a string that sorts differently from its number' => [array('10', '9')],
+        ];
+    }
+
+    public function test_the_order_is_checked_up_to_the_limit_only(): void
+    {
+        $this->register(array('documents' => static fn (array $args): array => array(1, 2, 1)));
+
+        $this->assertSame(array(1, 2), Bulk_Sources::attachment_ids('documents', array(Bulk_Sources::ARG_LIMIT => 2)));
+    }
+
+    public function test_the_same_arguments_give_the_same_batch_each_time(): void
+    {
+        $this->register(array('documents' => static fn (array $args): array => array(2, 5, 8, 9)));
+
+        $args = array(Bulk_Sources::ARG_LIMIT => 3);
+
+        $this->assertSame(Bulk_Sources::attachment_ids('documents', $args), Bulk_Sources::attachment_ids('documents', $args));
+    }
+
+    public function test_after_id_is_passed_to_the_source_as_a_whole_number(): void
+    {
+        $seen = null;
+        $this->register(array(
+            'documents' => static function (array $args) use (&$seen): array {
+                $seen = $args;
+                return array();
+            },
+        ));
+
+        Bulk_Sources::attachment_ids('documents', array(Bulk_Sources::ARG_AFTER_ID => '40'));
+
+        $this->assertSame(40, $seen[Bulk_Sources::ARG_AFTER_ID]);
+    }
+
+    public function test_the_argument_is_called_after_id(): void
+    {
+        // The README documents this key for source authors, so it must not change by accident.
+        $this->assertSame('after_id', Bulk_Sources::ARG_AFTER_ID);
+    }
+
+    /**
+     * @dataProvider ids_not_after
+     */
+    public function test_a_source_that_ignores_after_id_is_refused_loudly(array $returned): void
+    {
+        $this->register(array('documents' => static fn (array $args): array => $returned));
+
+        $this->expectException(\UnexpectedValueException::class);
+        $this->expectExceptionMessage('after');
+
+        Bulk_Sources::attachment_ids('documents', array(Bulk_Sources::ARG_AFTER_ID => 10));
+    }
+
+    public function ids_not_after(): array
+    {
+        return [
+            'one before it' => [array(5, 11)],
+            'one equal to it' => [array(10, 11)],
+        ];
+    }
+
+    public function test_batches_by_after_id_walk_through_the_list_without_overlap(): void
+    {
+        $all = array(3, 4, 8, 15, 16, 23);
+        $this->register(array(
+            'documents' => static function (array $args) use ($all): array {
+                $after = $args[Bulk_Sources::ARG_AFTER_ID] ?? 0;
+                return array_values(array_filter($all, static fn (int $id): bool => $id > $after));
+            },
+        ));
+
+        $first = Bulk_Sources::attachment_ids('documents', array(Bulk_Sources::ARG_LIMIT => 4));
+        $second = Bulk_Sources::attachment_ids('documents', array(Bulk_Sources::ARG_LIMIT => 4, Bulk_Sources::ARG_AFTER_ID => end($first)));
+
+        $this->assertSame(array(3, 4, 8, 15), $first);
+        $this->assertSame(array(16, 23), $second);
+    }
+
+    /**
+     * @dataProvider bad_after_ids
+     */
+    public function test_an_after_id_that_is_not_a_whole_number_is_refused_before_the_source_runs($value): void
+    {
+        $called = false;
+        $this->register(array(
+            'documents' => static function (array $args) use (&$called): array {
+                $called = true;
+                return array();
+            },
+        ));
+
+        try {
+            Bulk_Sources::attachment_ids('documents', array(Bulk_Sources::ARG_AFTER_ID => $value));
+            $this->fail('A bad after_id should throw.');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertFalse($called);
+        }
+    }
+
+    public function bad_after_ids(): array
+    {
+        return [
+            'negative' => [-1],
+            'text' => ['last'],
             'a fraction' => [2.5],
             'null' => [null],
         ];

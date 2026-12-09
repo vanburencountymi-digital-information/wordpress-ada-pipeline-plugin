@@ -21,9 +21,11 @@ namespace AdaRemediationClient;
  *         return $sources;
  *     } );
  *
- * Work comes in batches: pass ARG_LIMIT to ask for at most that many. The source gets the limit so
- * it can ask its database for just that many, and this class also cuts the list to it, so a source
- * that ignores it still can't hand back more than was asked for.
+ * Work comes in batches, in a fixed order. A source must return IDs from lowest to highest, each
+ * once, and only IDs above `$args['after_id']` when that is set. It must put them in order before it
+ * applies `$args['limit']`, so "the first ten" is the same ten every time. The next batch is then
+ * `after_id` = the last ID of this one. This class checks the order and throws if a source breaks
+ * it, and cuts the list to the limit even if a source ignores it.
  */
 class Bulk_Sources {
 
@@ -38,6 +40,13 @@ class Bulk_Sources {
 	public const ARG_LIMIT = 'limit';
 
 	/**
+	 * The argument that starts a batch after an ID: the source returns only IDs above it. It is how
+	 * the next batch picks up where the last one ended, and how a later run can name the same batch
+	 * again.
+	 */
+	public const ARG_AFTER_ID = 'after_id';
+
+	/**
 	 * The names of the registered sources.
 	 *
 	 * @return string[] Empty when none is registered.
@@ -50,25 +59,30 @@ class Bulk_Sources {
 	/**
 	 * The attachment IDs from one source.
 	 *
-	 * Not a cursor: asking twice with the same arguments gets the same IDs unless the source leaves
-	 * out the ones already handled. A source should, and the command that uses this skips a file
-	 * that already has a result.
+	 * The same arguments give the same IDs, in ascending order, for as long as the underlying list
+	 * does not change. A batch is named by ARG_AFTER_ID and ARG_LIMIT, so it can be asked for again.
 	 *
 	 * @param string $name The source's name.
-	 * @param array  $args The arguments for the source. ARG_LIMIT caps how many come back; the source
-	 *                     gets it as a whole number, and the other arguments as they were given.
-	 * @return int[] Positive whole numbers, in the source's order, each once.
+	 * @param array  $args The arguments for the source. ARG_LIMIT caps how many come back and
+	 *                     ARG_AFTER_ID starts after an ID; the source gets both as whole numbers,
+	 *                     and the other arguments as they were given.
+	 * @return int[] Positive whole numbers, ascending, each once, all above ARG_AFTER_ID.
 	 * @throws \UnexpectedValueException If the source returns something other than a list of
-	 *                                   positive whole numbers. It throws \InvalidArgumentException
-	 *                                   if the source is not registered or the limit is not a
-	 *                                   positive whole number.
+	 *                                   ascending positive whole numbers above ARG_AFTER_ID. It
+	 *                                   throws \InvalidArgumentException if the source is not
+	 *                                   registered, the limit is not a whole number of 1 or more, or
+	 *                                   after_id is not a whole number of 0 or more.
 	 */
 	public static function attachment_ids( string $name, array $args = array() ): array {
 		$source = self::source_named( $name );
 		$limit  = self::limit_from( $args );
+		$after  = self::after_id_from( $args );
 
 		if ( null !== $limit ) {
 			$args[ self::ARG_LIMIT ] = $limit;
+		}
+		if ( null !== $after ) {
+			$args[ self::ARG_AFTER_ID ] = $after;
 		}
 
 		$returned = $source( $args );
@@ -76,7 +90,7 @@ class Bulk_Sources {
 			throw new \UnexpectedValueException( esc_html( sprintf( 'The bulk source "%s" did not return a list.', $name ) ) );
 		}
 
-		return self::clean_ids( $name, $returned, $limit );
+		return self::validated_ids( $name, $returned, $limit, $after );
 	}
 
 	/**
@@ -102,31 +116,44 @@ class Bulk_Sources {
 	}
 
 	/**
-	 * What a source returned, checked, without repeats, and cut to the limit.
+	 * What a source returned, checked against the rules above and cut to the limit.
 	 *
 	 * @param string   $name     The source's name, for the error message.
 	 * @param array    $returned What the source returned.
 	 * @param int|null $limit    The most to keep, or null for all.
+	 * @param int|null $after    Every ID must be above this, or null for no floor.
 	 * @return int[]
-	 * @throws \UnexpectedValueException If anything in it is not a positive whole number.
+	 * @throws \UnexpectedValueException If anything in it is not a positive whole number, is not
+	 *                                   above $after, or is not above the one before it.
 	 */
-	private static function clean_ids( string $name, array $returned, ?int $limit ): array {
-		$ids = array();
+	private static function validated_ids( string $name, array $returned, ?int $limit, ?int $after ): array {
+		$ids      = array();
+		$previous = null;
 
 		foreach ( $returned as $value ) {
 			$id = Whole_Number::positive_from( $value );
 			if ( null === $id ) {
 				throw new \UnexpectedValueException( esc_html( sprintf( 'The bulk source "%s" returned something that is not an attachment ID.', $name ) ) );
 			}
+			if ( null !== $after && $id <= $after ) {
+				throw new \UnexpectedValueException( esc_html( sprintf( 'The bulk source "%s" returned ID %d, which is not after the after_id.', $name, $id ) ) );
+			}
+			// Strictly above the last one, so a repeat is refused too, and so the same batch comes
+			// back each time.
+			if ( null !== $previous && $id <= $previous ) {
+				throw new \UnexpectedValueException( esc_html( sprintf( 'The bulk source "%s" must return IDs in ascending order, each once (ID %d came after %d).', $name, $id, $previous ) ) );
+			}
 
-			// Keyed by ID so a repeat neither appears twice nor counts toward the limit.
-			$ids[ $id ] = $id;
+			$ids[]    = $id;
+			$previous = $id;
+			// Stops here on purpose: only the batch that is returned is checked. Don't "fix" this by
+			// checking the whole list, which could be every attachment on the site.
 			if ( null !== $limit && count( $ids ) >= $limit ) {
 				break;
 			}
 		}
 
-		return array_values( $ids );
+		return $ids;
 	}
 
 	/**
@@ -150,6 +177,26 @@ class Bulk_Sources {
 		}
 
 		return $sources;
+	}
+
+	/**
+	 * The ID to start after.
+	 *
+	 * @param array $args The arguments.
+	 * @return int|null Null when none was asked for. 0 means from the start.
+	 * @throws \InvalidArgumentException If it is not a whole number of 0 or more.
+	 */
+	private static function after_id_from( array $args ): ?int {
+		if ( ! array_key_exists( self::ARG_AFTER_ID, $args ) ) {
+			return null;
+		}
+
+		$after = Whole_Number::from( $args[ self::ARG_AFTER_ID ] );
+		if ( null === $after ) {
+			throw new \InvalidArgumentException( 'The after_id must be a whole number of 0 or more.' );
+		}
+
+		return $after;
 	}
 
 	/**
