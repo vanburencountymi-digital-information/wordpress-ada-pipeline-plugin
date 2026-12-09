@@ -84,6 +84,10 @@ Hover over the dot for the same information as text.
 - `ada_remediation_auto_trigger_on_upload` (filter, `bool`) — return `false` to stop the plugin from
   automatically submitting a PDF on upload, e.g. if your own code calls `submit_attachment()` from a
   richer hook instead.
+- `ada_remediation_bulk_sources` (filter, `array`) — add a named list of attachments for a bulk
+  command to work through: `$sources['documents'] = fn( array $args ): array => [ 12, 15 ];`. The
+  function returns attachment IDs, at most `$args['limit']` of them when it is set, so a command can
+  work in small batches. With no source registered, a bulk command selects nothing.
 - `ada_remediation_result` (action, `int $attachment_id, array $result`) — fires once per processed
   webhook, after the badge is updated. `$result` includes `status`, `badge`, `pipeline_version`,
   `verification_results`, and `download_url` (the remediated file, when one exists).

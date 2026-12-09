@@ -43,4 +43,32 @@ class Whole_NumberTest extends TestCase
             'an array' => [[5], null],
         ];
     }
+
+    /**
+     * @dataProvider positive_values
+     * @param mixed $value
+     */
+    public function test_a_positive_whole_number_is_a_whole_number_of_one_or_more($value, ?int $expected): void
+    {
+        $this->assertSame($expected, Whole_Number::positive_from($value));
+    }
+
+    public function positive_values(): array
+    {
+        return [
+            'an int' => [120, 120],
+            'one' => [1, 1],
+            'a string of digits' => ['12', 12],
+            'leading zeros' => ['007', 7],
+            'zero' => [0, null],
+            'zero as text' => ['0', null],
+            'only zeros' => ['000', null],
+            'a negative int' => [-5, null],
+            'a fraction' => ['1.5', null],
+            'a float that is whole' => [5.0, null],
+            'digits too many for an int' => ['99999999999999999999', null],
+            'null' => [null, null],
+            'an array' => [[5], null],
+        ];
+    }
 }
