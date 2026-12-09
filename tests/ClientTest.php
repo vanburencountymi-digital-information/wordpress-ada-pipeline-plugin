@@ -996,6 +996,195 @@ class ClientTest extends TestCase
     }
 
     /**
+     * @dataProvider dedupe_only_contexts
+     * @runInSeparateProcess
+     * @preserveGlobalState disabled
+     */
+    public function test_dedupe_only_is_sent_only_when_the_context_asks_for_it(array $context, bool $sent): void
+    {
+        $this->define_config_constants();
+        $this->mock_wp_http_helpers();
+        $this->mock_free_pdf();
+
+        WP_Mock::userFunction('get_attached_file', ['return' => '/uploads/2026/09/report.pdf']);
+        WP_Mock::userFunction('AdaRemediationClient\\file_exists', ['return' => true]);
+        WP_Mock::userFunction('AdaRemediationClient\\file_get_contents', ['return' => '%PDF-1.4 local bytes']);
+        WP_Mock::userFunction('rest_url', ['return' => 'https://example.org/wp-json/ada-remediation/v1/callback']);
+        WP_Mock::userFunction('update_post_meta', ['times' => '1+']);
+
+        WP_Mock::userFunction('wp_remote_post', [
+            'times' => 1,
+            'return' => ['response' => ['code' => 200], 'body' => self::SUBMIT_RESPONSE_BODY],
+        ])->with(
+            Mockery::any(),
+            Mockery::on(function (array $request) use ($sent): bool {
+                return $sent === (strpos($request['body'], "name=\"dedupe_only\"\r\n\r\ntrue\r\n") !== false);
+            })
+        );
+
+        $this->assertTrue(Client::submit_attachment(42, $context));
+        $this->assertConditionsMet();
+    }
+
+    public function dedupe_only_contexts(): array
+    {
+        return [
+            'no context'         => [[], false],
+            'dedupe_only true'   => [[Client::CONTEXT_DEDUPE_ONLY => true], true],
+            'dedupe_only false'  => [[Client::CONTEXT_DEDUPE_ONLY => false], false],
+        ];
+    }
+
+    /**
+     * A finished result the pipeline already holds is accepted like any other submit: the file goes
+     * pending and the webhook the pipeline queues does the swap.
+     *
+     * @runInSeparateProcess
+     * @preserveGlobalState disabled
+     */
+    public function test_a_dedupe_only_hit_is_submitted_and_marks_the_file_pending(): void
+    {
+        $this->define_config_constants();
+        $this->mock_wp_http_helpers();
+        $this->mock_free_pdf();
+        $this->mock_local_pdf_and_post(['response' => ['code' => 200], 'body' => self::SUBMIT_RESPONSE_BODY]);
+        $writes = $this->capture_meta_writes();
+
+        $result = Client::submit_with_result(42, array(Client::CONTEXT_DEDUPE_ONLY => true));
+
+        $this->assertTrue($result->is_submitted());
+        $this->assertContains([42, '_ada_remediation_id', 'remediation-abc-123'], $writes->getArrayCopy());
+        $this->assertContains([42, '_ada_remediation_badge', 'pending'], $writes->getArrayCopy());
+        $this->assertConditionsMet();
+    }
+
+    /**
+     * No finished result is not a failure: the file was never imported. The badge and the log stay
+     * as they were, so a later sync can try again and a live upload never shows red.
+     *
+     * @runInSeparateProcess
+     * @preserveGlobalState disabled
+     */
+    public function test_a_dedupe_only_404_is_not_imported_and_leaves_the_badge_and_log_alone(): void
+    {
+        $this->define_config_constants();
+        $this->mock_wp_http_helpers();
+        $this->mock_free_pdf();
+        $this->mock_local_pdf_and_post(['response' => ['code' => 404], 'body' => '{"detail":"No finished result for this file.","code":"no_finished_result"}']);
+
+        WP_Mock::userFunction('update_post_meta', ['times' => 0]);
+        $GLOBALS['wpdb']->prefix = 'wp_';
+        $GLOBALS['wpdb']->shouldReceive('insert')->never();
+
+        $result = Client::submit_with_result(42, array(Client::CONTEXT_DEDUPE_ONLY => true));
+
+        $this->assertTrue($result->is_not_imported());
+        $this->assertFalse($result->is_failed());
+        $this->assertFalse($result->is_submitted());
+        $this->assertConditionsMet();
+    }
+
+    /**
+     * A 404 on a normal submit is still a rejected request.
+     *
+     * @runInSeparateProcess
+     * @preserveGlobalState disabled
+     */
+    public function test_a_404_without_dedupe_only_still_fails_the_submission(): void
+    {
+        $this->define_config_constants();
+        $this->mock_wp_http_helpers();
+        $this->mock_free_pdf();
+        $this->mock_local_pdf_and_post(['response' => ['code' => 404], 'body' => '{"detail":"Not found."}']);
+        $this->expect_failure_badge_write(42);
+
+        $result = Client::submit_with_result(42);
+
+        $this->assertTrue($result->is_failed());
+        $this->assertFalse($result->is_not_imported());
+        $this->assertConditionsMet();
+    }
+
+    /**
+     * Only a 404 means "not imported"; any other rejection of a dedupe_only submit is a failure.
+     *
+     * @runInSeparateProcess
+     * @preserveGlobalState disabled
+     */
+    public function test_a_dedupe_only_401_still_fails_the_submission(): void
+    {
+        $this->define_config_constants();
+        $this->mock_wp_http_helpers();
+        $this->mock_free_pdf();
+        $this->mock_local_pdf_and_post(['response' => ['code' => 401], 'body' => '{"detail":"Invalid token."}']);
+        $this->expect_failure_badge_write(42);
+
+        $result = Client::submit_with_result(42, array(Client::CONTEXT_DEDUPE_ONLY => true));
+
+        $this->assertTrue($result->is_failed());
+        $this->assertConditionsMet();
+    }
+
+    /**
+     * The pipeline answers 400 to force and dedupe_only together, and asking for both is a bug in
+     * the caller, not something to skip quietly. It throws before anything is sent or claimed, so
+     * the file is not marked in flight for a request that cannot work.
+     *
+     * @runInSeparateProcess
+     * @preserveGlobalState disabled
+     */
+    public function test_force_and_dedupe_only_together_throw_without_sending_or_claiming_anything(): void
+    {
+        $this->define_config_constants();
+        $this->mock_wp_http_helpers();
+        $this->mock_free_pdf();
+
+        WP_Mock::userFunction('wp_remote_post', ['times' => 0]);
+        WP_Mock::userFunction('update_post_meta', ['times' => 0]);
+
+        $this->expectException(\InvalidArgumentException::class);
+
+        Client::submit_with_result(42, array(Client::CONTEXT_FORCE => true, Client::CONTEXT_DEDUPE_ONLY => true));
+    }
+
+    /**
+     * Only the pipeline's own answer, code "no_finished_result", means not imported. Any other 404 (a
+     * wrong base URL, a missing route, a proxy's page) is a rejected request, so it shows as an error
+     * instead of a sync that quietly reports nothing to do.
+     *
+     * @dataProvider other_404_responses
+     * @runInSeparateProcess
+     * @preserveGlobalState disabled
+     */
+    public function test_a_dedupe_only_404_that_is_not_the_pipelines_answer_fails_the_submission(string $body): void
+    {
+        $this->define_config_constants();
+        $this->mock_wp_http_helpers();
+        $this->mock_free_pdf();
+        $this->mock_local_pdf_and_post(['response' => ['code' => 404], 'body' => $body]);
+        $this->expect_failure_badge_write(42);
+
+        $result = Client::submit_with_result(42, array(Client::CONTEXT_DEDUPE_ONLY => true));
+
+        $this->assertTrue($result->is_failed());
+        $this->assertFalse($result->is_not_imported());
+        $this->assertConditionsMet();
+    }
+
+    public function other_404_responses(): array
+    {
+        return [
+            'no body'                      => [''],
+            'an HTML page'                 => ['<html><body>Not Found</body></html>'],
+            'a detail and no code'         => ['{"detail":"Not found."}'],
+            'the old wording and no code'  => ['{"detail":"No finished result for this file."}'],
+            'a different code'             => ['{"detail":"x","code":"not_found"}'],
+            'a body that is not an object' => ['"no_finished_result"'],
+            'a code that is not a string'  => ['{"code":["no_finished_result"]}'],
+        ];
+    }
+
+    /**
      * Gives the PDF a readable local file and has wp_remote_post() answer with $response.
      */
     private function mock_local_pdf_and_post(array $response): void
