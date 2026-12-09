@@ -111,6 +111,12 @@ class Plugin {
 	 * @return void
 	 */
 	public static function boot(): void {
+		// Before the configured check, so an unconfigured site gets the command's own explanation
+		// instead of "command not found".
+		if ( defined( 'WP_CLI' ) && WP_CLI ) {
+			\WP_CLI::add_command( 'ada-remediation sync-results', array( Batch_Command::class, 'run' ) );
+		}
+
 		if ( ! self::is_configured() ) {
 			if ( self::is_partly_configured() ) {
 				add_action( 'admin_notices', array( self::class, 'render_configuration_notice' ) );

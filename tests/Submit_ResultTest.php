@@ -33,6 +33,19 @@ class Submit_ResultTest extends TestCase
         ];
     }
 
+    public function test_a_not_imported_result_is_none_of_the_other_outcomes(): void
+    {
+        $result = Submit_Result::not_imported();
+
+        $this->assertSame(Submit_Result::NOT_IMPORTED, $result->outcome());
+        $this->assertTrue($result->is_not_imported());
+        $this->assertFalse($result->is_submitted());
+        $this->assertFalse($result->is_refused());
+        $this->assertFalse($result->is_failed());
+        $this->assertFalse($result->is_rate_limited());
+        $this->assertFalse(Submit_Result::failed()->is_not_imported());
+    }
+
     public function test_only_a_rate_limited_result_is_rate_limited(): void
     {
         $this->assertTrue(Submit_Result::rate_limited(Submit_Result::LIMIT_RATE, 60)->is_rate_limited());

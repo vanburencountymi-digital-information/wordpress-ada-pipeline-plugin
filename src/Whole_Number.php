@@ -40,4 +40,16 @@ class Whole_Number {
 
 		return false === $number ? null : $number;
 	}
+
+	/**
+	 * A whole number of 1 or more, from an int or a string of digits.
+	 *
+	 * @param mixed $value The raw value.
+	 * @return int|null Null for anything else that from() refuses, and for 0.
+	 */
+	public static function positive_from( $value ): ?int {
+		$number = self::from( $value );
+
+		return null !== $number && $number >= 1 ? $number : null;
+	}
 }

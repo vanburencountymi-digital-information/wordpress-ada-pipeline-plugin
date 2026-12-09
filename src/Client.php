@@ -21,6 +21,13 @@ class Client {
 	public const CONTEXT_FORCE = 'force';
 
 	/**
+	 * $context key: true asks the pipeline for a finished result only. It never makes a job, so a
+	 * file it has not already processed comes back not imported. Used to sync results that were
+	 * processed elsewhere and imported. Cannot be combined with CONTEXT_FORCE.
+	 */
+	public const CONTEXT_DEDUPE_ONLY = 'dedupe_only';
+
+	/**
 	 * How many arguments the WP-Cron callback submit_scheduled() takes. Its hook must be registered
 	 * to accept exactly this many: WP-Cron hands a callback only as many as it accepts, and the
 	 * ones with defaults (the retry number and the due time) would arrive as 0, running a stale
@@ -31,6 +38,25 @@ class Client {
 	private const SUBMIT_PATH = '/api/submit-document/';
 
 	private const HTTP_TOO_MANY_REQUESTS = 429;
+
+	private const HTTP_NOT_FOUND = 404;
+
+	/**
+	 * The multipart field names the pipeline's submit endpoint reads. They match the CONTEXT_ keys
+	 * today but are separate values: a context key is this plugin's own name, a field is the wire name.
+	 */
+	private const FIELD_FORCE       = 'force';
+	private const FIELD_DEDUPE_ONLY = 'dedupe_only';
+
+	/**
+	 * The `code` in the body of the pipeline's 404 for a dedupe_only submit with no finished result.
+	 * Any other 404 (a wrong base URL, a missing route, a proxy's page) has no such code. This copies
+	 * NO_FINISHED_RESULT_CODE in the pipeline's api/serializers.py, and needs a pipeline version that
+	 * sends it: an older pipeline's miss reads as a failure here. Nothing links the two copies but
+	 * tests: here test_a_dedupe_only_404_is_not_imported_and_leaves_the_badge_and_log_alone, and in
+	 * the pipeline test_dedupe_only_miss_carries_a_code_a_client_can_match_on. Change one, change both.
+	 */
+	private const NO_FINISHED_RESULT_CODE = 'no_finished_result';
 
 	/**
 	 * What the pipeline's resets_at must look like: an ISO 8601 date and time with a UTC offset,
@@ -62,9 +88,13 @@ class Client {
 	 * @param int   $attachment_id The attachment to submit.
 	 * @param array $context       Optional. self::CONTEXT_FORCE => true bypasses the pipeline's
 	 *                             content-hash dedupe. It does not bypass the in-flight check.
+	 *                             self::CONTEXT_DEDUPE_ONLY => true only asks for a finished result.
 	 * @return bool False if the attachment is not a PDF, a submission is already in flight
-	 *              (nothing is changed for either), the pipeline said to wait (a limit), or the
-	 *              submission failed. Use submit_with_result() to tell those apart.
+	 *              (nothing is changed for either), the pipeline said to wait (a limit), a
+	 *              dedupe_only submit found no finished result (not imported), or the submission
+	 *              failed. Use submit_with_result() to tell those apart; a dedupe_only caller must,
+	 *              because a bool can't tell "not imported" from a failure.
+	 * @throws \InvalidArgumentException If the context asks for both force and dedupe_only.
 	 */
 	public static function submit_attachment( int $attachment_id, array $context = array() ): bool {
 		return self::submit_with_result( $attachment_id, $context )->is_submitted();
@@ -78,9 +108,17 @@ class Client {
 	 * @param callable|null $still_wanted  Optional. Returns false, once the claim is held, if the
 	 *                                     submit is no longer wanted; see run_exclusive().
 	 * @return Submit_Result Refused (nothing changed), rate limited (the pipeline said to wait;
-	 *                       nothing changed), failed, or submitted.
+	 *                       nothing changed), not imported (a dedupe_only submit found no finished
+	 *                       result; nothing changed), failed, or submitted.
+	 * @throws \InvalidArgumentException If the context asks for both force and dedupe_only.
 	 */
 	public static function submit_with_result( int $attachment_id, array $context = array(), ?callable $still_wanted = null ): Submit_Result {
+		// The pipeline answers 400 to both together, so asking for both is a bug in the caller. It
+		// throws before the claim, so no file is marked in flight for a request that cannot work.
+		if ( self::is_force( $context ) && self::is_dedupe_only( $context ) ) {
+			throw new \InvalidArgumentException( 'A submit cannot be both force and dedupe_only.' );
+		}
+
 		if ( ! Plugin::is_pdf( $attachment_id ) ) {
 			return Submit_Result::refused();
 		}
@@ -183,6 +221,7 @@ class Client {
 	 * @param int   $attachment_id The attachment to submit.
 	 * @param array $context       See submit_attachment().
 	 * @return Submit_Result Submitted if the pipeline accepted it, rate limited if it said to wait,
+	 *                       not imported if a dedupe_only submit found no finished result,
 	 *                       otherwise failed.
 	 */
 	private static function send( int $attachment_id, array $context ): Submit_Result {
@@ -200,9 +239,15 @@ class Client {
 			// Includes the attachment_id so every submission gets its own callback_url as
 			// the pipeline dedupes (remediation, callback_url) pairs. See Webhook::handle()'s
 			// $attachment_id_hint, which this is read back out as.
-			'callback_url' => add_query_arg( 'attachment_id', $attachment_id, rest_url( 'ada-remediation/v1/callback' ) ),
-			'force'        => ! empty( $context[ self::CONTEXT_FORCE ] ) ? 'true' : 'false',
+			'callback_url'    => add_query_arg( 'attachment_id', $attachment_id, rest_url( 'ada-remediation/v1/callback' ) ),
+			self::FIELD_FORCE => self::is_force( $context ) ? 'true' : 'false',
 		);
+
+		// Sent only when asked for, so an ordinary submit's request is exactly what it was.
+		$dedupe_only = self::is_dedupe_only( $context );
+		if ( $dedupe_only ) {
+			$fields[ self::FIELD_DEDUPE_ONLY ] = 'true';
+		}
 
 		$response = wp_remote_post(
 			rtrim( ADA_REMEDIATION_API_BASE_URL, '/' ) . self::SUBMIT_PATH,
@@ -222,7 +267,7 @@ class Client {
 
 		// Quota headers ride on every response, success or limit, so they are attached here and not
 		// in each branch of record_outcome(), where a new branch could forget them.
-		return self::record_outcome( $attachment_id, $response )->with_quota( self::read_quota( $response ) );
+		return self::record_outcome( $attachment_id, $response, $dedupe_only )->with_quota( self::read_quota( $response ) );
 	}
 
 	/**
@@ -231,15 +276,23 @@ class Client {
 	 *
 	 * @param int   $attachment_id The attachment that was submitted.
 	 * @param array $response      The pipeline's response (not a WP_Error).
-	 * @return Submit_Result Submitted, rate limited, or failed.
+	 * @param bool  $dedupe_only   Whether the submit asked for a finished result only.
+	 * @return Submit_Result Submitted, rate limited, not imported, or failed.
 	 */
-	private static function record_outcome( int $attachment_id, array $response ): Submit_Result {
+	private static function record_outcome( int $attachment_id, array $response, bool $dedupe_only ): Submit_Result {
 		$code = wp_remote_retrieve_response_code( $response );
 
 		// A limit is not an error: the badge and log stay as they were, so a live upload that hits
 		// one never shows red. The pipeline created nothing, so submitting again later is safe.
 		if ( self::HTTP_TOO_MANY_REQUESTS === $code ) {
 			return self::read_rate_limited( $response );
+		}
+
+		// For a dedupe_only submit the pipeline's own 404 ("no finished result") is an answer, not a
+		// rejected request. Nothing is written, like a limit, so the file keeps the state it had. Any
+		// other 404 falls through to the failure below, so a wrong URL shows as an error.
+		if ( $dedupe_only && self::HTTP_NOT_FOUND === $code && self::is_no_finished_result( $response ) ) {
+			return Submit_Result::not_imported();
 		}
 
 		if ( ! self::is_success_status( $code ) ) {
@@ -251,6 +304,38 @@ class Client {
 		}
 
 		return Submit_Result::submitted();
+	}
+
+	/**
+	 * Whether the context asks to re-run past the pipeline's content-hash dedupe.
+	 *
+	 * @param array $context The submit context.
+	 * @return bool
+	 */
+	private static function is_force( array $context ): bool {
+		return ! empty( $context[ self::CONTEXT_FORCE ] );
+	}
+
+	/**
+	 * Whether the context asks for a finished result only.
+	 *
+	 * @param array $context The submit context.
+	 * @return bool
+	 */
+	private static function is_dedupe_only( array $context ): bool {
+		return ! empty( $context[ self::CONTEXT_DEDUPE_ONLY ] );
+	}
+
+	/**
+	 * Whether a 404 response is the pipeline saying a dedupe_only submit has no finished result.
+	 *
+	 * @param array $response The 404 response.
+	 * @return bool True only for the pipeline's own code, not for its wording.
+	 */
+	private static function is_no_finished_result( array $response ): bool {
+		$body = json_decode( wp_remote_retrieve_body( $response ), true );
+
+		return is_array( $body ) && ( $body['code'] ?? null ) === self::NO_FINISHED_RESULT_CODE;
 	}
 
 	/**

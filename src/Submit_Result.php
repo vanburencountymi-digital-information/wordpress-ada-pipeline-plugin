@@ -11,7 +11,8 @@ namespace AdaRemediationClient;
  * Lets a caller tell the outcomes of a submit apart: a refused submit changed nothing and may be
  * skipped quietly, a failed one set the error badge and is worth counting and retrying. A
  * rate-limited one changed nothing either, but the pipeline asked to wait: submit again later,
- * and don't count it as a failure.
+ * and don't count it as a failure. A not-imported one (a dedupe_only submit with no finished
+ * result) changed nothing and is no failure either: the file simply isn't there to sync yet.
  */
 class Submit_Result {
 
@@ -30,6 +31,13 @@ class Submit_Result {
 	 * left alone, so waiting and submitting again is safe.
 	 */
 	public const RATE_LIMITED = 'rate_limited';
+
+	/**
+	 * A dedupe_only submit found no finished result: the pipeline answered 404 and made no job. The
+	 * file was never imported (or its latest run is not finished). Nothing was changed here either,
+	 * so it is not a failure and a later sync may try again.
+	 */
+	public const NOT_IMPORTED = 'not_imported';
 
 	/**
 	 * A 429 body's `limit`: the account already has its maximum number of submissions queued
@@ -145,6 +153,15 @@ class Submit_Result {
 	}
 
 	/**
+	 * A dedupe_only submit found no finished result.
+	 *
+	 * @return self
+	 */
+	public static function not_imported(): self {
+		return new self( self::NOT_IMPORTED );
+	}
+
+	/**
 	 * A copy of this result carrying the pipeline's X-RateLimit-* numbers.
 	 *
 	 * @param int[] $quota Keyed by the QUOTA_ constants, each optional.
@@ -200,6 +217,15 @@ class Submit_Result {
 	 */
 	public function is_rate_limited(): bool {
 		return self::RATE_LIMITED === $this->outcome;
+	}
+
+	/**
+	 * Whether a dedupe_only submit found no finished result.
+	 *
+	 * @return bool
+	 */
+	public function is_not_imported(): bool {
+		return self::NOT_IMPORTED === $this->outcome;
 	}
 
 	/**
