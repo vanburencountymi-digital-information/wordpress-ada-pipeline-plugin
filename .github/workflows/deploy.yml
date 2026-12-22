@@ -1,0 +1,59 @@
+name: Deploy
+
+# Deploys one tag to one server. Called by the staging job in test.yml and by deploy-prod.yml.
+# The environment (sjc-staging, sjc-prod, vbc-prod) holds that server's secrets:
+#   SSH_PRIVATE_KEY, SSH_KNOWN_HOSTS, SSH_HOST, SSH_USER, PLUGINS_PATH (e.g. <host>/html/wp-content/plugins)
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: GitHub environment, named after the server
+        type: string
+        required: true
+      tag:
+        description: Release tag to deploy, e.g. v0.2.0
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    # Two deploys to one server would interleave a wipe with a copy: queue them.
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Install the deploy key
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          for v in SSH_PRIVATE_KEY SSH_KNOWN_HOSTS; do
+            [ -n "${!v}" ] || { echo "::error::Secret $v is not set on environment ${{ inputs.environment }}"; exit 1; }
+          done
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/deploy_key
+
+      - name: Deploy
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          PLUGINS_PATH: ${{ secrets.PLUGINS_PATH }}
+          TAG: ${{ inputs.tag }}
+          TARGET: ${{ inputs.environment }}
+        run: bash .github/scripts/deploy.sh
+
+      - name: Remove the deploy key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key ~/.ssh/known_hosts

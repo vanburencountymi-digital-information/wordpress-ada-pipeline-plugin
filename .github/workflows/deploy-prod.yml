@@ -1,0 +1,56 @@
+name: Deploy to production
+
+# Manual. Deploys a tag that is already released (and, by default, the newest one) to one prod server.
+# Each prod environment can require an approval in GitHub (Settings > Environments).
+on:
+  workflow_dispatch:
+    inputs:
+      server:
+        description: Server to deploy to
+        type: choice
+        required: true
+        options:
+          - sjc-prod
+          - vbc-prod
+      tag:
+        description: Tag to deploy, e.g. v0.2.0 (empty = newest tag)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Pick the tag and confirm CI passed on it
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$(git tag --list 'v*' --sort=-v:refname | head -n 1)}"
+          [ -n "$TAG" ] || { echo "::error::No release tag exists yet."; exit 1; }
+          git rev-parse -q --verify "refs/tags/$TAG" >/dev/null || { echo "::error::Tag $TAG does not exist."; exit 1; }
+          SHA=$(git rev-list -n 1 "$TAG")
+          # The Test workflow (tests + lint) must have succeeded on this exact commit.
+          OK=$(gh run list --workflow test.yml --commit "$SHA" --status success --json conclusion --jq 'length')
+          [ "$OK" -gt 0 ] || { echo "::error::No passing Test run for $TAG ($SHA). Not deploying."; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Deploying $TAG ($SHA) to ${{ inputs.server }}"
+
+  deploy:
+    needs: check
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: ${{ inputs.server }}
+      tag: ${{ needs.check.outputs.tag }}

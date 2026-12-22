@@ -1,0 +1,9 @@
+# Version bumps come from Conventional Commit messages on main (fix: -> patch, feat: -> minor).
+# chore:/docs:/test:/ci: make no release. The git tag is the only record of the version:
+# nothing is written back to the repo. The deploy stamps the tag into the plugin header.
+[semantic_release]
+commit_parser = "conventional"
+tag_format = "v{version}"
+# Stay on 0.x until a deliberate 1.0.0 (a feat!: / BREAKING CHANGE: bumps the minor, not the major).
+allow_zero_version = true
+major_on_zero = false
