@@ -44,3 +44,54 @@ jobs:
       # WordPress Coding Standards (DIC-1877) — required for WordPress.org submission.
       - name: Run phpcs
         run: make lint
+
+  # Merges to main only, and only after tests and lint pass on this commit.
+  # A fix: or feat: commit gets a new vX.Y.Z tag (see .github/semantic-release.toml); chore:/docs:
+  # etc. make no tag, and then nothing is deployed.
+  release:
+    needs: [test, lint]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    outputs:
+      released: ${{ steps.release.outputs.released }}
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      # main requires PRs for everyone, and the default GITHUB_TOKEN bot can't be on a ruleset's
+      # bypass list. An org-owned GitHub App (installed on this repo, on the bypass list) mints a
+      # short-lived token instead, so the tag push authenticates as the app.
+      - name: Generate a token
+        id: generate-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ steps.generate-token.outputs.token }}
+          fetch-depth: 0
+
+      - name: Tag a release if the commits since the last tag call for one
+        id: release
+        uses: python-semantic-release/python-semantic-release@v10.6.2
+        with:
+          github_token: ${{ steps.generate-token.outputs.token }}
+          config_file: .github/semantic-release.toml
+          # Tag only: no CHANGELOG.md or version commit goes back to main.
+          commit: "false"
+          changelog: "false"
+
+  deploy-staging:
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: sjc-staging
+      tag: ${{ needs.release.outputs.tag }}
