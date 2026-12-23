@@ -83,6 +83,12 @@ class Client {
 	private const SUBMIT_TIMEOUT_SECONDS = 120;
 
 	/**
+	 * How long to wait for a whole file to download. WordPress's default of 5 seconds is too short
+	 * for a large PDF. Submission_State_Service's claim must outlast this plus the submit.
+	 */
+	private const FILE_TRANSFER_TIMEOUT_SECONDS = 60;
+
+	/**
 	 * Submits an attachment's PDF to the remediation pipeline.
 	 *
 	 * @param int   $attachment_id The attachment to submit.
@@ -418,6 +424,19 @@ class Client {
 	}
 
 	/**
+	 * The SHA-256 of the bytes a submit of this attachment would send, which is how the pipeline
+	 * recognises a file it has seen.
+	 *
+	 * @param int $attachment_id The attachment.
+	 * @return string|null Lowercase hex, or null if the file could not be read.
+	 */
+	public static function content_hash( int $attachment_id ): ?string {
+		$file_contents = self::read_attachment_contents( $attachment_id );
+
+		return is_string( $file_contents ) ? hash( 'sha256', $file_contents ) : null;
+	}
+
+	/**
 	 * GETs a pipeline URL (e.g. a webhook payload's download_url), authenticated as this
 	 * site's ServiceAccount — the pipeline's download endpoint rejects anonymous requests.
 	 *
@@ -472,7 +491,7 @@ class Client {
 			array(
 				'stream'   => true,
 				'filename' => $tmp_file,
-				'timeout'  => 60,
+				'timeout'  => self::FILE_TRANSFER_TIMEOUT_SECONDS,
 			)
 		);
 
@@ -578,7 +597,7 @@ class Client {
 			return file_get_contents( $local_path );
 		}
 
-		$response = wp_remote_get( wp_get_attachment_url( $attachment_id ) );
+		$response = wp_remote_get( wp_get_attachment_url( $attachment_id ), array( 'timeout' => self::FILE_TRANSFER_TIMEOUT_SECONDS ) );
 
 		if ( is_wp_error( $response ) || ! self::is_success_status( wp_remote_retrieve_response_code( $response ) ) ) {
 			return false;

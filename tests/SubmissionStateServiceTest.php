@@ -658,11 +658,14 @@ class SubmissionStateServiceTest extends TestCase
         ];
     }
 
-    public function test_the_claim_outlasts_the_submit_request(): void
+    public function test_the_claim_outlasts_the_file_download_and_the_submit_request(): void
     {
-        $timeout = (new \ReflectionClassConstant(Client::class, 'SUBMIT_TIMEOUT_SECONDS'))->getValue();
+        $slowest = array_sum(array_map(
+            static fn (string $name): int => (new \ReflectionClassConstant(Client::class, $name))->getValue(),
+            ['FILE_TRANSFER_TIMEOUT_SECONDS', 'SUBMIT_TIMEOUT_SECONDS']
+        ));
 
-        $this->assertGreaterThan($timeout, Submission_State_Service::CLAIM_TTL_SECONDS);
+        $this->assertGreaterThan($slowest, Submission_State_Service::CLAIM_TTL_SECONDS);
         $this->assertLessThan(Submission_State_Service::STALE_AFTER_SECONDS, Submission_State_Service::QUEUED_STALE_AFTER_SECONDS);
     }
 
