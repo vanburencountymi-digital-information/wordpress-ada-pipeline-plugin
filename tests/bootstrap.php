@@ -14,5 +14,10 @@ if (!class_exists('WP_Error')) {
         public function __construct(public $code = '', public $message = '', public $data = '')
         {
         }
+
+        public function get_error_message()
+        {
+            return $this->message;
+        }
     }
 }

@@ -152,7 +152,7 @@ class Plugin {
 		if ( self::should_auto_submit( $attachment_id ) && Submission_State_Service::mark_queued( $attachment_id ) ) {
 			// A file left queued with no event would look in flight for a while and then never be sent.
 			if ( ! self::schedule_once( self::SUBMIT_ATTACHMENT_HOOK, array( $attachment_id ) ) ) {
-				Client::mark_submission_failed( $attachment_id );
+				Client::mark_submission_failed( $attachment_id, Failure_Reason::UPLOAD_NOT_SCHEDULED );
 			}
 		}
 	}

@@ -38,7 +38,7 @@ class Command_Console {
 	 * Prints one file's outcome.
 	 *
 	 * @param int    $attachment_id The attachment.
-	 * @param string $outcome       A Batch_Report outcome.
+	 * @param string $outcome       A Batch_Report outcome, with any detail to show after it.
 	 * @return void
 	 */
 	public static function progress( int $attachment_id, string $outcome ): void {

@@ -28,6 +28,8 @@ class ReconcilerTest extends TestCase
 
     private string $claim = '';
 
+    private array $logged = array();
+
     private string $mime = 'application/pdf';
 
     private string $post_status = 'inherit';
@@ -71,7 +73,12 @@ class ReconcilerTest extends TestCase
         $wpdb->prefix  = 'wp_';
         $wpdb->shouldReceive('prepare')->andReturn('sql');
         $wpdb->shouldReceive('get_var')->andReturnUsing(fn () => $this->claim);
-        $wpdb->shouldReceive('insert')->andReturn(1);
+        $wpdb->shouldReceive('insert')->andReturnUsing(function (string $table, array $row): int {
+            // Noted with the row, to see which was written first.
+            $this->logged[] = $row + array('badge_then' => $this->meta[self::ID]['_ada_remediation_badge'] ?? '');
+
+            return 1;
+        });
     }
 
     private function waiting(string $badge, array $extra = array()): void
@@ -299,6 +306,33 @@ class ReconcilerTest extends TestCase
         $this->assertSame(Batch_Report::BADGE_RESTORED, $this->outcome(self::finished()));
         $this->assertSame('dark-green', $this->meta[self::ID]['_ada_remediation_badge']);
         $this->assertSame(array(), $this->applied);
+    }
+
+    /**
+     * The error badge is explained by the newest error row, so restoring it writes a row with no
+     * reason, before the badge: otherwise an older submit's reason would be shown for this job.
+     *
+     * @dataProvider restored_badges
+     */
+    public function test_a_restored_error_badge_is_logged_with_no_reason(string $status, string $badge, array $logged): void
+    {
+        $this->waiting('pending', array('_ada_remediation_id' => 'job-1', '_ada_remediation_applied_id' => 'job-1'));
+        $job = self::answer(array('id' => 'job-1', 'status' => $status, 'pipeline_version' => '5.20.0', 'verification_results' => array()));
+
+        $this->assertSame(Batch_Report::BADGE_RESTORED, $this->outcome($job));
+        $this->assertSame($badge, $this->meta[self::ID]['_ada_remediation_badge']);
+        $this->assertSame($logged, array_map(
+            static fn (array $row): array => array($row['remediation_id'], $row['content_hash'], $row['badge'], $row['warning_message'], $row['badge_then']),
+            $this->logged
+        ));
+    }
+
+    public function restored_badges(): array
+    {
+        return array(
+            'a job that errored' => array('error', 'error', array(array('job-1', 'hash-of-file', 'error', null, 'pending'))),
+            'a job that passed' => array('compliant', 'dark-green', array()),
+        );
     }
 
     public function test_a_trashed_file_is_not_looked_up(): void

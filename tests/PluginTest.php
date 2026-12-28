@@ -414,7 +414,8 @@ class PluginTest extends TestCase
         $wpdb->shouldReceive('insert')->once()->with(
             'wp_ada_remediation_log',
             Mockery::on(static function (array $row): bool {
-                return 42 === $row['attachment_id'] && 'error' === $row['badge'];
+                return 42 === $row['attachment_id'] && 'error' === $row['badge']
+                    && 'Could not schedule the upload to be sent.' === $row['warning_message'];
             }),
             Mockery::type('array')
         );

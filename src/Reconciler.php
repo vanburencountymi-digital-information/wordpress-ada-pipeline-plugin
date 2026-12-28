@@ -225,17 +225,18 @@ class Reconciler {
 	 */
 	private function apply( int $attachment_id, string $content_hash, array $job ): string {
 		$remediation_id = $job['remediation_id'];
+		// The left side of the union wins: the file is recorded under the hash it was found by.
+		$job_for_file = array( 'document_id' => $content_hash ) + $job;
 
 		if ( Submission_State_Service::applied_remediation_id( $attachment_id ) === $remediation_id ) {
 			// The result is in place, but a later submit may have written over its badge.
-			return Webhook::restore_badge( $attachment_id, $job ) ? Batch_Report::BADGE_RESTORED : Batch_Report::ALREADY_APPLIED;
+			return Webhook::restore_badge( $attachment_id, $job_for_file ) ? Batch_Report::BADGE_RESTORED : Batch_Report::ALREADY_APPLIED;
 		}
 
 		// The file may never have learned this job's id (its submit's answer was lost).
 		Submission_State_Service::record_submission( $attachment_id, $remediation_id, $content_hash, (string) ( $job['pipeline_version'] ?? '' ) );
 
-		// The left side of the union wins: the file is recorded under the hash it was found by.
-		$result = Webhook::apply_result( $attachment_id, array( 'document_id' => $content_hash ) + $job );
+		$result = Webhook::apply_result( $attachment_id, $job_for_file );
 
 		if ( null === $result ) {
 			return Batch_Report::ALREADY_APPLIED;
