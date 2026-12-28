@@ -37,9 +37,11 @@ class Client {
 
 	private const SUBMIT_PATH = '/api/submit-document/';
 
-	private const HTTP_TOO_MANY_REQUESTS = 429;
+	private const STATUS_PATH = '/api/document-status/';
 
-	private const HTTP_NOT_FOUND = 404;
+	public const HTTP_TOO_MANY_REQUESTS = 429;
+
+	public const HTTP_NOT_FOUND = 404;
 
 	/**
 	 * The multipart field names the pipeline's submit endpoint reads. They match the CONTEXT_ keys
@@ -86,7 +88,7 @@ class Client {
 	 * How long to wait for a whole file to download. WordPress's default of 5 seconds is too short
 	 * for a large PDF. Submission_State_Service's claim must outlast this plus the submit.
 	 */
-	private const FILE_TRANSFER_TIMEOUT_SECONDS = 60;
+	public const FILE_TRANSFER_TIMEOUT_SECONDS = 60;
 
 	/**
 	 * Submits an attachment's PDF to the remediation pipeline.
@@ -256,7 +258,7 @@ class Client {
 		}
 
 		$response = wp_remote_post(
-			rtrim( ADA_REMEDIATION_API_BASE_URL, '/' ) . self::SUBMIT_PATH,
+			self::url( self::SUBMIT_PATH ),
 			array(
 				'headers' => array(
 					'Authorization' => 'Token ' . ADA_REMEDIATION_API_TOKEN,
@@ -437,6 +439,32 @@ class Client {
 	}
 
 	/**
+	 * Asks the pipeline where the latest job for a file's contents stands.
+	 *
+	 * @param string $content_hash The SHA-256 of the file.
+	 * @return Status_Result
+	 */
+	public static function document_status( string $content_hash ): Status_Result {
+		return Status_Result::from_response(
+			self::authenticated_get(
+				self::url( self::STATUS_PATH . rawurlencode( $content_hash ) . '/' ),
+				// As long as a submit: the pipeline may still be starting.
+				array( 'timeout' => self::SUBMIT_TIMEOUT_SECONDS )
+			)
+		);
+	}
+
+	/**
+	 * The full address of a path on the pipeline.
+	 *
+	 * @param string $path Starts with a slash.
+	 * @return string
+	 */
+	public static function url( string $path ): string {
+		return rtrim( ADA_REMEDIATION_API_BASE_URL, '/' ) . $path;
+	}
+
+	/**
 	 * GETs a pipeline URL (e.g. a webhook payload's download_url), authenticated as this
 	 * site's ServiceAccount — the pipeline's download endpoint rejects anonymous requests.
 	 *
@@ -612,7 +640,7 @@ class Client {
 	 * @param int $status_code The status code to check.
 	 * @return bool
 	 */
-	private static function is_success_status( int $status_code ): bool {
+	public static function is_success_status( int $status_code ): bool {
 		return $status_code >= 200 && $status_code < 300;
 	}
 

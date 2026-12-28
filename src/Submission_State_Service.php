@@ -57,6 +57,16 @@ class Submission_State_Service {
 	);
 
 	/**
+	 * The badges of a file that is waiting for a result, or failed to get one.
+	 */
+	public const UNFINISHED_BADGES = array(
+		self::BADGE_QUEUED,
+		self::BADGE_RETRYING,
+		self::BADGE_PENDING,
+		self::BADGE_ERROR,
+	);
+
+	/**
 	 * Stamp written by the county adapter before this plugin tracked it. Read as a fallback so
 	 * files already in flight when this shipped are not treated as free. Remove it once the
 	 * county adapter no longer writes it (DIC-2410) and a STALE_AFTER_SECONDS window has passed.
@@ -254,6 +264,65 @@ class Submission_State_Service {
 	 */
 	public static function remediation_id( int $attachment_id ): string {
 		return (string) get_post_meta( $attachment_id, self::META_REMEDIATION_ID, true );
+	}
+
+	/**
+	 * Makes the next read of the file and its fields go to the database, so a long-running process
+	 * sees what other requests have changed since it last looked.
+	 *
+	 * @param int $attachment_id The attachment.
+	 * @return void
+	 */
+	public static function forget_cached_state( int $attachment_id ): void {
+		clean_post_cache( $attachment_id );
+	}
+
+	/**
+	 * The pipeline's hash of the file's latest submitted job.
+	 *
+	 * @param int $attachment_id The attachment.
+	 * @return string The content hash, or '' if none was stored.
+	 */
+	public static function stored_content_hash( int $attachment_id ): string {
+		return (string) get_post_meta( $attachment_id, self::META_CONTENT_HASH, true );
+	}
+
+	/**
+	 * PDF attachments with one of the UNFINISHED_BADGES. Trashed files are left out on purpose, so
+	 * a command never changes one. Ascending, so a later run can carry on from the last one.
+	 *
+	 * @param int|null $limit    The most to return, or null for all.
+	 * @param int      $after_id Only IDs above this one.
+	 * @return int[]
+	 * @throws \RuntimeException If the query fails, so a failure never reads as "nothing to do".
+	 */
+	public static function unfinished_ids( ?int $limit = null, int $after_id = 0 ): array {
+		global $wpdb;
+
+		$badges = implode( ', ', array_fill( 0, count( self::UNFINISHED_BADGES ), '%s' ) );
+
+		// phpcs:disable WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the values go in as one array, which the sniff can't count, and $badges is only placeholders.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- a command's one-off list, which must be current.
+		$ids = $wpdb->get_col(
+			$wpdb->prepare(
+				"SELECT DISTINCT p.ID FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID
+				WHERE p.ID > %d AND p.post_type = %s AND p.post_mime_type = %s AND p.post_status IN ('inherit', 'private')
+				AND m.meta_key = %s AND m.meta_value IN ($badges)
+				ORDER BY p.ID ASC LIMIT %d",
+				array_merge(
+					array( $after_id, self::POST_TYPE_ATTACHMENT, Plugin::PDF_MIME_TYPE, self::META_BADGE ),
+					self::UNFINISHED_BADGES,
+					array( $limit ?? PHP_INT_MAX )
+				)
+			)
+		);
+
+		// phpcs:enable
+		if ( '' !== (string) $wpdb->last_error ) {
+			throw new \RuntimeException( esc_html( 'Could not list the unfinished files: ' . $wpdb->last_error ) );
+		}
+
+		return array_map( 'intval', $ids );
 	}
 
 	/**
@@ -491,7 +560,7 @@ class Submission_State_Service {
 	 * @param int $attachment_id The attachment.
 	 * @return bool True if another request holds a claim young enough that its holder may still be running.
 	 */
-	private static function is_claimed( int $attachment_id ): bool {
+	public static function is_claimed( int $attachment_id ): bool {
 		return self::claim_is_live( self::read_claim( $attachment_id ), time() );
 	}
 
@@ -517,7 +586,17 @@ class Submission_State_Service {
 	public static function is_in_flight( int $attachment_id ): bool {
 		return self::is_claimed( $attachment_id )
 			|| self::has_pending_job( $attachment_id )
-			|| self::in_progress_within( $attachment_id, self::BADGE_QUEUED, self::QUEUED_STALE_AFTER_SECONDS )
+			|| self::is_waiting_to_send( $attachment_id );
+	}
+
+	/**
+	 * Whether the file is queued or retrying and its submit is still expected to run.
+	 *
+	 * @param int $attachment_id The attachment.
+	 * @return bool True if a submit is still due for it.
+	 */
+	public static function is_waiting_to_send( int $attachment_id ): bool {
+		return self::in_progress_within( $attachment_id, self::BADGE_QUEUED, self::QUEUED_STALE_AFTER_SECONDS )
 			|| self::in_progress_within( $attachment_id, self::BADGE_RETRYING, self::QUEUED_STALE_AFTER_SECONDS );
 	}
 

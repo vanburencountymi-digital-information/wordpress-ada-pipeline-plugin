@@ -8,7 +8,7 @@
 namespace AdaRemediationClient;
 
 /**
- * Collects the outcome for each file as a Batch_Runner works through them, then says what happened.
+ * Collects the outcome for each file as a bulk run works through them, then says what happened.
  */
 class Batch_Report {
 
@@ -20,6 +20,15 @@ class Batch_Report {
 	public const FAILED           = 'failed';
 	public const RATE_LIMITED     = 'rate_limited';
 	public const WOULD_IMPORT     = 'would_import';
+
+	// What reconcile says about a file, alongside the ones above.
+	public const APPLIED         = 'applied';
+	public const ALREADY_APPLIED = 'already_applied';
+	public const STILL_WORKING   = 'still_working';
+	public const NOT_FOUND       = 'not_found';
+	public const WOULD_CHECK     = 'would_check';
+	public const NEVER_SENT      = 'never_sent';
+	public const BADGE_RESTORED  = 'badge_restored';
 
 	/**
 	 * The same word as the per-file outcome on purpose: the run stops at the first rate-limited file,
@@ -36,10 +45,17 @@ class Batch_Report {
 		self::NOT_IMPORTED     => 'No finished result yet',
 		self::ALREADY_IMPORTED => 'Already imported',
 		self::IN_PROGRESS      => 'Already in progress',
-		self::SKIPPED          => 'Skipped (not a PDF, or being handled)',
+		self::SKIPPED          => 'Skipped (not a PDF, in the trash, or handled elsewhere)',
 		self::FAILED           => 'Failed',
 		self::RATE_LIMITED     => 'Rate limited',
 		self::WOULD_IMPORT     => 'Would import',
+		self::APPLIED          => 'Result applied',
+		self::ALREADY_APPLIED  => 'Already applied',
+		self::STILL_WORKING    => 'Pipeline still working',
+		self::NOT_FOUND        => 'Pipeline has no record of the file',
+		self::WOULD_CHECK      => 'Would check',
+		self::NEVER_SENT       => 'Never sent to the pipeline',
+		self::BADGE_RESTORED   => 'Badge restored from an applied result',
 	);
 
 	/**

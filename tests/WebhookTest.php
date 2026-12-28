@@ -673,4 +673,39 @@ class WebhookTest extends TestCase
         );
         $GLOBALS['wpdb'] = $wpdb;
     }
+
+    /**
+     * A command stopped part way through must leave the event for WP-Cron to finish.
+     */
+    public function test_running_the_hooks_now_keeps_a_fallback_event_until_they_return(): void
+    {
+        $calls = array();
+        $result = array('badge' => 'red');
+        WP_Mock::userFunction('wp_schedule_single_event', array('times' => 1, 'return' => function (int $at, string $hook) use (&$calls): bool {
+            $calls[] = 'scheduled ' . $hook;
+
+            return $at > time();
+        }));
+        WP_Mock::userFunction('wp_clear_scheduled_hook', array('times' => 1, 'return' => function (string $hook) use (&$calls): int {
+            $calls[] = 'cleared ' . $hook;
+
+            return 1;
+        }));
+        WP_Mock::userFunction('AdaRemediationClient\\do_action', array('times' => 1, 'return' => function () use (&$calls): void {
+            $calls[] = 'ran';
+        }));
+        WP_Mock::userFunction('wp_cache_delete', array('return' => function (string $key) use (&$calls): bool {
+            $calls[] = 'forgot ' . $key;
+
+            return true;
+        }));
+
+        Webhook::run_result_hooks_now(12, $result);
+
+        $this->assertSame(array(
+            'forgot alloptions', 'forgot cron', 'scheduled ada_remediation_apply_result', 'ran',
+            'forgot alloptions', 'forgot cron', 'cleared ada_remediation_apply_result',
+        ), $calls);
+        $this->assertConditionsMet();
+    }
 }

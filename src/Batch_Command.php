@@ -70,9 +70,7 @@ class Batch_Command {
 	 * @return void
 	 */
 	public static function run( array $args, array $assoc_args ): void {
-		if ( ! Plugin::is_configured() ) {
-			\WP_CLI::error( implode( ' ', Plugin::configuration_problems() ) );
-		}
+		Command_Console::require_configured();
 
 		try {
 			$options = self::parse_options( $args, $assoc_args );
@@ -90,26 +88,22 @@ class Batch_Command {
 
 			\WP_CLI::log( sprintf( 'Selected %d files.%s', count( $ids ), $options['dry_run'] ? ' Dry run: nothing will be sent.' : '' ) );
 
+			if ( ! $options['dry_run'] && array() !== $ids ) {
+				Command_Console::require_awake_pipeline();
+			}
+
 			$report = ( new Batch_Runner() )->run(
 				$ids,
 				$options['dry_run'],
 				$options['sleep'],
 				$options['max_failures'],
-				static function ( int $attachment_id, string $outcome ): void {
-					\WP_CLI::log( sprintf( '%d: %s', $attachment_id, $outcome ) );
-				}
+				array( Command_Console::class, 'progress' )
 			);
 		} catch ( \InvalidArgumentException | \UnexpectedValueException $e ) {
 			\WP_CLI::error( $e->getMessage() );
 		}
 
-		foreach ( $report->summary_lines() as $line ) {
-			\WP_CLI::log( $line );
-		}
-
-		if ( $report->exit_code() > 0 ) {
-			\WP_CLI::halt( $report->exit_code() );
-		}
+		Command_Console::finish( $report );
 	}
 
 	/**
@@ -165,44 +159,44 @@ class Batch_Command {
 		$has_page = array_key_exists( 'limit', $assoc_args ) || array_key_exists( 'after-id', $assoc_args );
 
 		if ( null !== $source && $has_ids ) {
-			throw self::argument_error( 'Give a source or --ids, not both.' );
+			Command_Arguments::refuse( 'Give a source or --ids, not both.' );
 		}
 
 		if ( null === $source && ! $has_ids ) {
-			throw self::argument_error( 'Give a source or --ids.' );
+			Command_Arguments::refuse( 'Give a source or --ids.' );
 		}
 
 		if ( $has_ids && ( $has_page || $has_all ) ) {
-			throw self::argument_error( '--ids picks the files itself, so it cannot be combined with --limit, --after-id or --all.' );
+			Command_Arguments::refuse( '--ids picks the files itself, so it cannot be combined with --limit, --after-id or --all.' );
 		}
 
 		if ( ! $has_ids && $has_all && array_key_exists( 'limit', $assoc_args ) ) {
-			throw self::argument_error( 'Use --limit or --all, not both.' );
+			Command_Arguments::refuse( 'Use --limit or --all, not both.' );
 		}
 
 		if ( ! $has_ids && ! $has_all && ! array_key_exists( 'limit', $assoc_args ) ) {
-			throw self::argument_error( 'Say how many files with --limit=<number>, or use --all for the whole list.' );
+			Command_Arguments::refuse( 'Say how many files with --limit=<number>, or use --all for the whole list.' );
 		}
 
 		$format = array_key_exists( 'format', $assoc_args ) ? $assoc_args['format'] : null;
 
 		if ( null !== $format && self::FORMAT_CSV !== $format ) {
-			throw self::argument_error( '--format can only be csv.' );
+			Command_Arguments::refuse( '--format can only be csv.' );
 		}
 
 		if ( null !== $format && empty( $assoc_args['dry-run'] ) ) {
-			throw self::argument_error( '--format=csv only lists files, so it needs --dry-run.' );
+			Command_Arguments::refuse( '--format=csv only lists files, so it needs --dry-run.' );
 		}
 
 		return array(
 			'source'       => $source,
-			'ids'          => $has_ids ? self::ids_from( $assoc_args['ids'] ) : null,
-			'limit'        => array_key_exists( 'limit', $assoc_args ) ? self::number_from( $assoc_args['limit'], '--limit', false ) : null,
-			'after_id'     => array_key_exists( 'after-id', $assoc_args ) ? self::number_from( $assoc_args['after-id'], '--after-id', true ) : null,
+			'ids'          => $has_ids ? Command_Arguments::ids( $assoc_args['ids'] ) : null,
+			'limit'        => Command_Arguments::optional_number( $assoc_args, 'limit', null, false ),
+			'after_id'     => Command_Arguments::optional_number( $assoc_args, 'after-id', null, true ),
 			'dry_run'      => ! empty( $assoc_args['dry-run'] ),
 			'format'       => $format,
-			'sleep'        => array_key_exists( 'sleep', $assoc_args ) ? self::number_from( $assoc_args['sleep'], '--sleep', true ) : Batch_Runner::DEFAULT_SLEEP_SECONDS,
-			'max_failures' => array_key_exists( 'max-failures', $assoc_args ) ? self::number_from( $assoc_args['max-failures'], '--max-failures', false ) : Batch_Runner::DEFAULT_MAX_FAILURES,
+			'sleep'        => Command_Arguments::optional_number( $assoc_args, 'sleep', Batch_Runner::DEFAULT_SLEEP_SECONDS, true ),
+			'max_failures' => Command_Arguments::optional_number( $assoc_args, 'max-failures', Bulk_Loop::DEFAULT_MAX_FAILURES, false ),
 		);
 	}
 
@@ -228,58 +222,5 @@ class Batch_Command {
 		}
 
 		return Bulk_Sources::attachment_ids( (string) $options['source'], $args );
-	}
-
-	/**
-	 * A whole number from a flag.
-	 *
-	 * @param mixed  $value      The raw value.
-	 * @param string $flag       The flag's name, for the message.
-	 * @param bool   $allow_zero Whether 0 is a valid value.
-	 * @return int
-	 * @throws \InvalidArgumentException If it is not a whole number, or is 0 and 0 is not allowed.
-	 */
-	private static function number_from( $value, string $flag, bool $allow_zero ): int {
-		$number = $allow_zero ? Whole_Number::from( $value ) : Whole_Number::positive_from( $value );
-
-		if ( null === $number ) {
-			// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- argument_error() escapes it; the lint can't see through the call.
-			throw self::argument_error( sprintf( '%s must be a whole number of %d or more.', $flag, $allow_zero ? 0 : 1 ) );
-		}
-
-		return $number;
-	}
-
-	/**
-	 * The IDs from a comma-separated list, in the order given, each once.
-	 *
-	 * @param mixed $value The raw value.
-	 * @return int[]
-	 * @throws \InvalidArgumentException If it is empty or has anything that is not an attachment ID.
-	 */
-	private static function ids_from( $value ): array {
-		$ids = array();
-
-		foreach ( explode( ',', is_string( $value ) ? $value : '' ) as $part ) {
-			$id = Whole_Number::positive_from( trim( $part ) );
-			if ( null === $id ) {
-				throw self::argument_error( '--ids must be a comma-separated list of attachment IDs, each a whole number of 1 or more.' );
-			}
-
-			$ids[ $id ] = $id;
-		}
-
-		return array_values( $ids );
-	}
-
-	/**
-	 * An exception with a message that is safe to print.
-	 *
-	 * @param string $message What is wrong.
-	 * @return \InvalidArgumentException
-	 */
-	private static function argument_error( string $message ): \InvalidArgumentException {
-		// Escaped for WordPress's output-escaping lint; the text is only ever printed to a terminal.
-		return new \InvalidArgumentException( esc_html( $message ) );
 	}
 }

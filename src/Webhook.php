@@ -33,6 +33,12 @@ class Webhook {
 	public const APPLY_RESULT_HOOK = 'ada_remediation_apply_result';
 
 	/**
+	 * How long after a command starts the result hooks WP-Cron runs them again, if the command
+	 * never finished them.
+	 */
+	private const INTERRUPTED_RETRY_SECONDS = 600;
+
+	/**
 	 * Failed signature checks one address may make per window before it is refused outright.
 	 * Only failures count, so the pipeline's own valid callbacks are never throttled.
 	 */
@@ -42,9 +48,6 @@ class Webhook {
 
 	private const STEP_PRECHECK  = 'precheck';
 	private const STEP_POSTCHECK = 'postcheck';
-
-	private const STATUS_COMPLIANT    = 'compliant';
-	private const STATUS_NONCOMPLIANT = 'noncompliant';
 
 	private const SEVERITY_CRITICAL     = 'critical';
 	private const SEVERITY_MAJOR        = 'major';
@@ -187,9 +190,9 @@ class Webhook {
 			return self::error_outcome( 404, 'ada_remediation_unknown_remediation', 'No attachment found for this remediation_id.' );
 		}
 
-		// A repeated delivery (a retry, or a replayed signed body) must not re-run the result
-		// hooks: an adapter's file swap would otherwise create another attachment every time.
-		if ( Submission_State_Service::applied_remediation_id( $attachment_id ) === (string) $data['remediation_id'] ) {
+		$result = self::apply_result( $attachment_id, $data );
+
+		if ( null === $result ) {
 			return array(
 				'ok'   => true,
 				'body' => array(
@@ -197,6 +200,33 @@ class Webhook {
 					'duplicate' => true,
 				),
 			);
+		}
+
+		self::queue_result_hooks( $attachment_id, $result );
+
+		return array(
+			'ok'   => true,
+			'body' => array( 'status' => 'ok' ),
+		);
+	}
+
+	/**
+	 * Records a finished job's result on an attachment: badge, checked time and log row. The one
+	 * place a result is applied, whether it was pushed here (the webhook) or fetched (Reconciler).
+	 *
+	 * It does not fire RESULT_HOOK: the caller decides whether that runs now or on WP-Cron, using
+	 * the array this returns.
+	 *
+	 * @param int   $attachment_id The attachment the result belongs to.
+	 * @param array $data          The payload: remediation_id (required), document_id, status,
+	 *                             pipeline_version, verification_results and download_url.
+	 * @return array|null The result to give RESULT_HOOK, or null if this job was already applied.
+	 */
+	public static function apply_result( int $attachment_id, array $data ): ?array {
+		// A repeat (a retry, or a replayed signed body) must not re-run the result hooks: an
+		// adapter's file swap would otherwise create another attachment every time.
+		if ( Submission_State_Service::applied_remediation_id( $attachment_id ) === (string) $data['remediation_id'] ) {
+			return null;
 		}
 
 		$badge = self::derive_badge( $data );
@@ -225,21 +255,42 @@ class Webhook {
 		// Marked before the hooks run, so the side effects happen at most once per job.
 		Submission_State_Service::mark_applied( $attachment_id, (string) $data['remediation_id'] );
 
-		self::queue_result_hooks( $attachment_id, $result );
-
-		return array(
-			'ok'   => true,
-			'body' => array( 'status' => 'ok' ),
-		);
+		return $result;
 	}
 
 	/**
-	 * Fires RESULT_HOOK, the adapters' hook. Called by WP-Cron from the event queue_result_hooks()
-	 * schedules. The job is already marked applied, so nothing retries a listener that fails:
-	 * the failure is written to the remediation log so someone can find it.
+	 * Writes an already applied job's badge again, without logging or firing RESULT_HOOK. For a file
+	 * that a later submit left pending or failed although it has this result.
+	 *
+	 * Only over those two. A queued or retrying file may have a submit still to run, however late,
+	 * and that submit is dropped if the badge has changed.
+	 *
+	 * @param int   $attachment_id The attachment.
+	 * @param array $data          As for apply_result().
+	 * @return bool True if the badge changed.
+	 */
+	public static function restore_badge( int $attachment_id, array $data ): bool {
+		$badge       = self::derive_badge( $data );
+		$current     = Submission_State_Service::current_badge( $attachment_id );
+		$overwritten = array( Submission_State_Service::BADGE_PENDING, Submission_State_Service::BADGE_ERROR );
+
+		if ( $current === $badge || ! in_array( $current, $overwritten, true ) ) {
+			return false;
+		}
+
+		Submission_State_Service::mark_result( $attachment_id, $badge );
+
+		return true;
+	}
+
+	/**
+	 * Fires RESULT_HOOK, the adapters' hook. Run by WP-Cron from the event queue_result_hooks()
+	 * or run_result_hooks_now() schedules, and called directly by the latter. The job is already
+	 * marked applied, so a listener that fails is not retried: the failure is written to the
+	 * remediation log so someone can find it.
 	 *
 	 * @param int   $attachment_id The attachment the result belongs to.
-	 * @param array $result        The webhook result array (see handle()).
+	 * @param array $result        The webhook result array (see apply_result()).
 	 * @return void
 	 */
 	public static function run_result_hooks( int $attachment_id, array $result ): void {
@@ -256,11 +307,44 @@ class Webhook {
 	}
 
 	/**
+	 * Runs the result hooks straight away, for a caller with nobody waiting on it (a command).
+	 *
+	 * The job is already marked applied, so a process stopped part way through would leave the hooks
+	 * never finished. An event is scheduled first, for WP-Cron to run them then, and removed once
+	 * they have returned. It is set far enough ahead not to run alongside this call.
+	 *
+	 * @param int   $attachment_id The attachment the result belongs to.
+	 * @param array $result        The result from apply_result().
+	 * @return void
+	 */
+	public static function run_result_hooks_now( int $attachment_id, array $result ): void {
+		$args = array( $attachment_id, $result );
+		self::forget_cached_events();
+		Plugin::schedule_once( self::APPLY_RESULT_HOOK, $args, time() + self::INTERRUPTED_RETRY_SECONDS );
+
+		self::run_result_hooks( $attachment_id, $result );
+
+		self::forget_cached_events();
+		wp_clear_scheduled_hook( self::APPLY_RESULT_HOOK, $args );
+	}
+
+	/**
+	 * WP-Cron keeps every event in one option, and writing it saves this process's whole copy. In a
+	 * long run that copy is old, and saving it would erase events other requests scheduled since.
+	 *
+	 * @return void
+	 */
+	private static function forget_cached_events(): void {
+		wp_cache_delete( 'alloptions', 'options' );
+		wp_cache_delete( 'cron', 'options' );
+	}
+
+	/**
 	 * Hands the result to adapters after this request has answered the pipeline, which gives up
 	 * after about 10s. If the event can't be scheduled the hooks run now, slowly, rather than never.
 	 *
 	 * @param int   $attachment_id The attachment the result belongs to.
-	 * @param array $result        The webhook result array (see handle()).
+	 * @param array $result        The webhook result array (see apply_result()).
 	 * @return void
 	 */
 	private static function queue_result_hooks( int $attachment_id, array $result ): void {
@@ -344,13 +428,13 @@ class Webhook {
 	private static function derive_badge( array $data ): string {
 		$status = $data['status'] ?? '';
 
-		if ( self::STATUS_NONCOMPLIANT === $status ) {
+		if ( Job_Status::NONCOMPLIANT === $status ) {
 			$postcheck = self::find_step( $data, self::STEP_POSTCHECK );
 
 			return self::badge_for_severity( self::worst_severity( $postcheck['failed_rules'] ?? array() ) );
 		}
 
-		if ( self::STATUS_COMPLIANT === $status ) {
+		if ( Job_Status::COMPLIANT === $status ) {
 			return Submission_State_Service::BADGE_DARK_GREEN;
 		}
 

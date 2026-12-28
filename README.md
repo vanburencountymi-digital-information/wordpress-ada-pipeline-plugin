@@ -140,6 +140,31 @@ attachment ID first, with no header. The pipeline's `remediate_manifest_pdfs_loc
   write it to a new file name.
 - A file with no local copy is downloaded to work out its hash, so a large site takes a while.
 
+## Fetching results that never arrived
+
+The pipeline normally sends each result to your site. If one is lost, the file stays "pending" or
+shows an error. `reconcile` asks the pipeline about each waiting file and applies any finished result.
+It never starts a new job.
+
+```
+wp ada-remediation reconcile --dry-run          # list the files it would check
+wp ada-remediation reconcile --limit=20         # check 20 of them
+wp ada-remediation reconcile                    # check them all
+wp ada-remediation reconcile --ids=12,15,40     # check these
+```
+
+- It checks PDFs marked queued, retrying, pending or error. A file still waiting to be sent is left alone.
+- It is also the quick way to finish off after `sync-results`, without waiting for results to be sent.
+- "Pipeline still working" means run it again later. "Pipeline has no record of the file" means the
+  file was never received, so submit it again.
+- "Result applied" means the result was recorded and the file swap was tried. If the swap failed, the
+  remediation log has a warning. To redo it, force a resubmit (the Resubmit button on county sites);
+  a plain submit does not redo the swap.
+- It waits 1 second between files (`--sleep`), and stops at the rate limit or after `--max-failures`
+  (default 5) failures in a row. Carry on with `--after-id`.
+
+Both commands first wait up to two minutes for the pipeline to start.
+
 ## Testing
 
 ```
