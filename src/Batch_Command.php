@@ -99,7 +99,7 @@ class Batch_Command {
 				$options['max_failures'],
 				array( Command_Console::class, 'progress' )
 			);
-		} catch ( \InvalidArgumentException | \UnexpectedValueException $e ) {
+		} catch ( \InvalidArgumentException | \RuntimeException $e ) {
 			\WP_CLI::error( $e->getMessage() );
 		}
 
@@ -207,6 +207,7 @@ class Batch_Command {
 	 * @return int[]
 	 * @throws \InvalidArgumentException If the source is not registered.
 	 * @throws \UnexpectedValueException If the source breaks its rules (see Bulk_Sources).
+	 * @throws \RuntimeException If the source cannot read its list.
 	 */
 	public static function selected_ids( array $options ): array {
 		if ( null !== $options['ids'] ) {

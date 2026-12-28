@@ -92,7 +92,8 @@ Hover over the dot for the same information as text.
   every time; the plugin throws if the order is wrong. If you put `after_id` in a SQL query, use
   `$wpdb->prepare()`. Work in batches by passing `limit`, then
   `after_id` = the last ID of the batch before. With no source registered, a bulk command selects
-  nothing.
+  nothing. If your function can't read its list, throw a `RuntimeException` with a message (don't
+  return an empty list): the command prints it and stops.
 - `ada_remediation_result` (action, `int $attachment_id, array $result`) — fires once per processed
   webhook, after the badge is updated. `$result` includes `status`, `badge`, `pipeline_version`,
   `verification_results`, and `download_url` (the remediated file, when one exists).

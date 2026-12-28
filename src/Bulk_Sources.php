@@ -26,6 +26,9 @@ namespace AdaRemediationClient;
  * applies `$args['limit']`, so "the first ten" is the same ten every time. The next batch is then
  * `after_id` = the last ID of this one. This class checks the order and throws if a source breaks
  * it, and cuts the list to the limit even if a source ignores it.
+ *
+ * A source that cannot read its list must throw \RuntimeException with a message, not return an
+ * empty list. A bulk command prints the message and stops.
  */
 class Bulk_Sources {
 
@@ -71,7 +74,9 @@ class Bulk_Sources {
 	 *                                   ascending positive whole numbers above ARG_AFTER_ID. It
 	 *                                   throws \InvalidArgumentException if the source is not
 	 *                                   registered, the limit is not a whole number of 1 or more, or
-	 *                                   after_id is not a whole number of 0 or more.
+	 *                                   after_id is not a whole number of 0 or more. A source that
+	 *                                   cannot read its list throws \RuntimeException, which passes
+	 *                                   through.
 	 */
 	public static function attachment_ids( string $name, array $args = array() ): array {
 		$source = self::source_named( $name );
