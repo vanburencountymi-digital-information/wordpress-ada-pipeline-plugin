@@ -74,10 +74,11 @@ class Submission_State_Service {
 	private const CLAIM_SEPARATOR = '|';
 
 	/**
-	 * Must outlast Client::SUBMIT_TIMEOUT_SECONDS (plus the local file read), so a claim is
-	 * only taken over after the request that held it has certainly died.
+	 * Must outlast reading the file (Client::FILE_TRANSFER_TIMEOUT_SECONDS if it has to be
+	 * downloaded) plus Client::SUBMIT_TIMEOUT_SECONDS, so a claim is only taken over after the
+	 * request that held it has certainly died.
 	 */
-	public const CLAIM_TTL_SECONDS = 180;
+	public const CLAIM_TTL_SECONDS = 240;
 
 	/**
 	 * The pipeline's queue can lag by ~15 minutes, so allow double that before a

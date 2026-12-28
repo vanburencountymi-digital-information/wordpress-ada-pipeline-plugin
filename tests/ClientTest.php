@@ -96,7 +96,7 @@ class ClientTest extends TestCase
             'return' => 'https://example.org/wp-content/uploads/2026/09/report.pdf',
         ]);
         WP_Mock::userFunction('wp_remote_get', [
-            'args' => ['https://example.org/wp-content/uploads/2026/09/report.pdf'],
+            'args' => ['https://example.org/wp-content/uploads/2026/09/report.pdf', ['timeout' => 60]],
             'times' => 1,
             'return' => ['response' => ['code' => 200], 'body' => '%PDF-1.4 remote bytes'],
         ]);
@@ -196,6 +196,45 @@ class ClientTest extends TestCase
 
         $this->assertTrue(Client::submit_attachment(42));
         $this->assertConditionsMet();
+    }
+
+    /**
+     * @runInSeparateProcess
+     * @preserveGlobalState disabled
+     */
+    public function test_content_hash_is_of_the_local_file_when_there_is_one(): void
+    {
+        WP_Mock::userFunction('get_attached_file', ['return' => '/uploads/report.pdf']);
+        WP_Mock::userFunction('AdaRemediationClient\\file_exists', ['return' => true]);
+        WP_Mock::userFunction('AdaRemediationClient\\file_get_contents', ['return' => '%PDF-1.4 local bytes']);
+        WP_Mock::userFunction('wp_remote_get', ['times' => 0]);
+
+        $this->assertSame(hash('sha256', '%PDF-1.4 local bytes'), Client::content_hash(42));
+    }
+
+    /**
+     * @dataProvider remote_reads
+     */
+    public function test_content_hash_of_a_file_with_no_local_copy(int $status, ?string $expected): void
+    {
+        $this->mock_wp_http_helpers();
+        WP_Mock::userFunction('get_attached_file', ['return' => false]);
+        WP_Mock::userFunction('wp_get_attachment_url', ['return' => 'https://media.example.org/report.pdf']);
+        WP_Mock::userFunction('wp_remote_get', [
+            'args' => ['https://media.example.org/report.pdf', ['timeout' => 60]],
+            'times' => 1,
+            'return' => ['response' => ['code' => $status], 'body' => '%PDF-1.4 remote bytes'],
+        ]);
+
+        $this->assertSame($expected, Client::content_hash(42));
+    }
+
+    public static function remote_reads(): array
+    {
+        return [
+            'downloaded' => [200, hash('sha256', '%PDF-1.4 remote bytes')],
+            'an error page is not the file' => [404, null],
+        ];
     }
 
     /**
