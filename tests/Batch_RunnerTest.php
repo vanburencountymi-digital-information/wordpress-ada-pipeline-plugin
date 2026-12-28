@@ -20,8 +20,9 @@ class Batch_RunnerTest extends TestCase
      * @param array<int, Submit_Result> $results   Per file; any file not listed is submitted.
      * @param array<int, string>        $badges    Per file; any file not listed has no badge.
      * @param int[]                     $in_flight Files another submit is already working on.
+     * @param int[]                     $not_pdfs  Files that are not PDFs.
      */
-    private function runner(array $results = array(), array $badges = array(), array $in_flight = array()): Batch_Runner
+    private function runner(array $results = array(), array $badges = array(), array $in_flight = array(), array $not_pdfs = array()): Batch_Runner
     {
         return new Batch_Runner(
             function (int $id, callable $still_wanted) use ($results): Submit_Result {
@@ -37,7 +38,8 @@ class Batch_RunnerTest extends TestCase
             function (int $seconds): void {
                 $this->slept[] = $seconds;
             },
-            static fn (int $id): bool => in_array($id, $in_flight, true)
+            static fn (int $id): bool => in_array($id, $in_flight, true),
+            static fn (int $id): bool => !in_array($id, $not_pdfs, true)
         );
     }
 
@@ -56,6 +58,25 @@ class Batch_RunnerTest extends TestCase
 
         $this->assertSame(array(), $this->submitted);
         $this->assertSame(0, $report->total());
+    }
+
+    /**
+     * @dataProvider dry_and_real_runs
+     */
+    public function test_a_file_that_is_not_a_pdf_is_skipped_and_not_sent(bool $dry_run, string $others): void
+    {
+        $report = $this->runner(array(), array(), array(), array(5))->run(array(3, 5), $dry_run);
+
+        $this->assertSame(array(3 => $others, 5 => Batch_Report::SKIPPED), $report->outcomes());
+        $this->assertNotContains(5, $this->submitted);
+    }
+
+    public function dry_and_real_runs(): array
+    {
+        return array(
+            'dry run' => array(true, Batch_Report::WOULD_IMPORT),
+            'real run' => array(false, Batch_Report::IMPORTED),
+        );
     }
 
     /**
@@ -106,7 +127,8 @@ class Batch_RunnerTest extends TestCase
             },
             function (int $seconds): void {
             },
-            static fn (int $id): bool => false
+            static fn (int $id): bool => false,
+            static fn (int $id): bool => true
         );
 
         $report = $runner->run(array(5));
@@ -132,7 +154,8 @@ class Batch_RunnerTest extends TestCase
             static function (int $id) use (&$in_flight_calls): bool {
                 $in_flight_calls++;
                 return false;
-            }
+            },
+            static fn (int $id): bool => true
         );
 
         $runner->run(array(5));

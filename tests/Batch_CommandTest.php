@@ -5,6 +5,8 @@ namespace AdaRemediationClient\Tests;
 use AdaRemediationClient\Batch_Command;
 use AdaRemediationClient\Batch_Runner;
 use AdaRemediationClient\Bulk_Sources;
+use AdaRemediationClient\Manifest_Builder;
+use AdaRemediationClient\Submission_State_Service;
 use WP_Mock;
 use WP_Mock\Tools\TestCase;
 
@@ -77,6 +79,8 @@ class Batch_CommandTest extends TestCase
             'a source with no limit and no all' => [array('documents'), array(), '--limit'],
             'a limit and all' => [array('documents'), array('limit' => '5', 'all' => true), '--limit or --all'],
             'a limit of zero' => [array('documents'), array('limit' => '0'), '--limit'],
+            'a format that is not csv' => [array('documents'), array('limit' => '5', 'dry-run' => true, 'format' => 'json'), '--format'],
+            'a format without a dry run' => [array('documents'), array('limit' => '5', 'format' => 'csv'), '--dry-run'],
             'a limit of text' => [array('documents'), array('limit' => 'ten'), '--limit'],
             'a negative after-id' => [array('documents'), array('limit' => '5', 'after-id' => '-1'), '--after-id'],
             'text after-id' => [array('documents'), array('limit' => '5', 'after-id' => 'x'), '--after-id'],
@@ -158,5 +162,80 @@ class Batch_CommandTest extends TestCase
         $ids = Batch_Command::selected_ids(Batch_Command::parse_options(array(), array('ids' => '9,4')));
 
         $this->assertSame(array(9, 4), $ids);
+    }
+
+    public function test_format_csv_is_read(): void
+    {
+        $options = Batch_Command::parse_options(array('documents'), array('all' => true, 'dry-run' => true, 'format' => 'csv'));
+
+        $this->assertSame('csv', $options['format']);
+    }
+
+    /**
+     * @dataProvider manifest_runs
+     */
+    public function test_the_manifest_lists_only_what_the_sync_would_import(?string $key_of_3, int $exit_code, string $csv): void
+    {
+        // 1 already has a result, 2 is being submitted: the sync would send neither.
+        $runner = new Batch_Runner(
+            static function (): void {
+                throw new \LogicException('A dry run sends nothing.');
+            },
+            static fn (int $id): string => 1 === $id ? Submission_State_Service::BADGE_DARK_GREEN : '',
+            null,
+            static fn (int $id): bool => 2 === $id,
+            static fn (): bool => true
+        );
+        $builder = new Manifest_Builder(
+            static fn (int $id): ?string => $key_of_3,
+            static fn (): string => 'abc',
+            static fn (): bool => true
+        );
+        $stream  = fopen('php://memory', 'w+');
+        $said    = array();
+
+        $result = Batch_Command::write_manifest(
+            array(1, 2, 3),
+            $stream,
+            static function (string $line) use (&$said): void {
+                $said[] = $line;
+            },
+            $runner,
+            $builder
+        );
+        rewind($stream);
+
+        $this->assertSame($exit_code, $result);
+        $this->assertSame($csv, stream_get_contents($stream));
+        $this->assertContains('Already imported: 1', $said);
+        $this->assertContains('Already in progress: 1', $said);
+    }
+
+    public function manifest_runs(): array
+    {
+        return [
+            'listed' => ['docs/3.pdf', 0, "1,docs/3.pdf,3,abc\n"],
+            'left out' => [null, 1, ''],
+        ];
+    }
+
+    public function test_a_manifest_that_could_not_be_written_says_so_and_fails(): void
+    {
+        $runner  = new Batch_Runner(null, static fn (): string => '', null, static fn (): bool => false, static fn (): bool => true);
+        $builder = new Manifest_Builder(static fn (): string => 'docs/3.pdf', static fn (): string => 'abc', static fn (): bool => true);
+        $said    = array();
+
+        $result = Batch_Command::write_manifest(
+            array(3),
+            fopen('php://memory', 'r'),
+            static function (string $line) use (&$said): void {
+                $said[] = $line;
+            },
+            $runner,
+            $builder
+        );
+
+        $this->assertSame(1, $result);
+        $this->assertContains('The manifest is incomplete: writing it failed. Do not use it.', $said);
     }
 }

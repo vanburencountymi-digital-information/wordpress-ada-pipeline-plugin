@@ -12,7 +12,7 @@ namespace AdaRemediationClient;
  * result if it has one and never starts a job.
  *
  * It does not choose the files (see Bulk_Sources) and does not talk to a terminal (see
- * Batch_Command). The three things it depends on are passed in, so a test needs no WordPress.
+ * Batch_Command). What it depends on is passed in, so a test needs no WordPress.
  */
 class Batch_Runner {
 
@@ -56,6 +56,13 @@ class Batch_Runner {
 	private $in_flight;
 
 	/**
+	 * Says whether an attachment is a PDF.
+	 *
+	 * @var callable
+	 */
+	private $is_pdf;
+
+	/**
 	 * Each argument defaults to the real thing.
 	 *
 	 * @param callable|null $submit    Takes an attachment ID and a "still wanted" callback, returns a
@@ -63,8 +70,9 @@ class Batch_Runner {
 	 * @param callable|null $badge_of  Takes an attachment ID, returns its badge ('' for none).
 	 * @param callable|null $sleep     Takes a number of seconds.
 	 * @param callable|null $in_flight Takes an attachment ID, returns true if a submit is under way.
+	 * @param callable|null $is_pdf    Takes an attachment ID, returns true if it is a PDF.
 	 */
-	public function __construct( ?callable $submit = null, ?callable $badge_of = null, ?callable $sleep = null, ?callable $in_flight = null ) {
+	public function __construct( ?callable $submit = null, ?callable $badge_of = null, ?callable $sleep = null, ?callable $in_flight = null, ?callable $is_pdf = null ) {
 		$this->submit    = $submit ?? static function ( int $attachment_id, callable $still_wanted ): Submit_Result {
 			return Client::submit_with_result( $attachment_id, array( Client::CONTEXT_DEDUPE_ONLY => true ), $still_wanted );
 		};
@@ -73,6 +81,7 @@ class Batch_Runner {
 			sleep( $seconds );
 		};
 		$this->in_flight = $in_flight ?? array( Submission_State_Service::class, 'is_in_flight' );
+		$this->is_pdf    = $is_pdf ?? array( Plugin::class, 'is_pdf' );
 	}
 
 	/**
@@ -151,6 +160,11 @@ class Batch_Runner {
 
 		if ( ( $this->in_flight )( $attachment_id ) ) {
 			return Batch_Report::IN_PROGRESS;
+		}
+
+		// A submit refuses these. Said here too, so a dry run does not count one as importable.
+		if ( ! ( $this->is_pdf )( $attachment_id ) ) {
+			return Batch_Report::SKIPPED;
 		}
 
 		return null;

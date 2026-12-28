@@ -8,10 +8,13 @@
 namespace AdaRemediationClient;
 
 /**
- * Picks the files and prints what Batch_Runner did. The rules for the arguments are in static
- * methods that do not touch WP-CLI, so they can be tested without it.
+ * Picks the files, then prints what Batch_Runner did or writes the manifest of what it would do.
+ * The rules for the arguments are in static methods that do not touch WP-CLI, so they can be
+ * tested without it.
  */
 class Batch_Command {
+
+	private const FORMAT_CSV = 'csv';
 
 	/**
 	 * Fetch finished results from the pipeline for a batch of attachments, without starting any
@@ -45,6 +48,9 @@ class Batch_Command {
 	 * [--dry-run]
 	 * : Say what would happen without sending anything.
 	 *
+	 * [--format=<format>]
+	 * : With --dry-run: csv prints the manifest the local backfill reads, lowest attachment ID first.
+	 *
 	 * [--sleep=<seconds>]
 	 * : Wait this long between files that are sent. Default 0.
 	 *
@@ -57,6 +63,7 @@ class Batch_Command {
 	 *     wp ada-remediation sync-results documents --limit=10
 	 *     wp ada-remediation sync-results documents --limit=10 --after-id=1234
 	 *     wp ada-remediation sync-results --ids=12,15,40
+	 *     wp ada-remediation sync-results documents --all --dry-run --format=csv > ~/manifest-2026-12-23.csv
 	 *
 	 * @param string[] $args       The positional arguments.
 	 * @param array    $assoc_args The --flags.
@@ -70,6 +77,16 @@ class Batch_Command {
 		try {
 			$options = self::parse_options( $args, $assoc_args );
 			$ids     = self::selected_ids( $options );
+
+			if ( self::FORMAT_CSV === $options['format'] ) {
+				// Everything but the CSV goes to the error stream, so it can be redirected to a file.
+				$say = static function ( string $line ): void {
+					// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- the terminal, not a file.
+					fwrite( STDERR, $line . "\n" );
+				};
+
+				\WP_CLI::halt( self::write_manifest( $ids, STDOUT, $say ) );
+			}
 
 			\WP_CLI::log( sprintf( 'Selected %d files.%s', count( $ids ), $options['dry_run'] ? ' Dry run: nothing will be sent.' : '' ) );
 
@@ -96,11 +113,49 @@ class Batch_Command {
 	}
 
 	/**
+	 * Writes the manifest of the files a run would import.
+	 *
+	 * The dry run picks them, so the manifest skips what the sync skips.
+	 *
+	 * @param int[]                 $ids     The selected attachments.
+	 * @param resource              $stream  Where the CSV goes.
+	 * @param callable              $say     Takes a line for the person running it.
+	 * @param Batch_Runner|null     $runner  Defaults to the real one.
+	 * @param Manifest_Builder|null $builder Defaults to the real one.
+	 * @return int The exit code: 1 if a file the sync would send was left out, or writing failed.
+	 */
+	public static function write_manifest( array $ids, $stream, callable $say, ?Batch_Runner $runner = null, ?Manifest_Builder $builder = null ): int {
+		$report = ( $runner ?? new Batch_Runner() )->run( $ids, true );
+		$wanted = array_keys( $report->outcomes(), Batch_Report::WOULD_IMPORT, true );
+
+		foreach ( $report->summary_lines() as $line ) {
+			$say( $line );
+		}
+
+		$manifest = ( $builder ?? new Manifest_Builder() )->build(
+			$wanted,
+			static function ( int $attachment_id, ?string $reason ) use ( $say ): void {
+				$say( sprintf( '%d: %s', $attachment_id, null === $reason ? 'listed' : 'LEFT OUT, ' . $reason ) );
+			}
+		);
+
+		if ( ! Manifest_Builder::write_csv( $stream, $manifest['rows'] ) ) {
+			$say( 'The manifest is incomplete: writing it failed. Do not use it.' );
+
+			return 1;
+		}
+
+		$say( sprintf( 'Listed: %d. Left out: %d.', count( $manifest['rows'] ), count( $manifest['left_out'] ) ) );
+
+		return array() === $manifest['left_out'] ? 0 : 1;
+	}
+
+	/**
 	 * Reads and checks the arguments.
 	 *
 	 * @param string[] $args       The positional arguments.
 	 * @param array    $assoc_args The --flags.
-	 * @return array{source: ?string, ids: ?int[], limit: ?int, after_id: ?int, dry_run: bool, sleep: int, max_failures: int}
+	 * @return array{source: ?string, ids: ?int[], limit: ?int, after_id: ?int, dry_run: bool, format: ?string, sleep: int, max_failures: int}
 	 * @throws \InvalidArgumentException If the arguments don't make sense together, with the reason.
 	 */
 	public static function parse_options( array $args, array $assoc_args ): array {
@@ -129,12 +184,23 @@ class Batch_Command {
 			throw self::argument_error( 'Say how many files with --limit=<number>, or use --all for the whole list.' );
 		}
 
+		$format = array_key_exists( 'format', $assoc_args ) ? $assoc_args['format'] : null;
+
+		if ( null !== $format && self::FORMAT_CSV !== $format ) {
+			throw self::argument_error( '--format can only be csv.' );
+		}
+
+		if ( null !== $format && empty( $assoc_args['dry-run'] ) ) {
+			throw self::argument_error( '--format=csv only lists files, so it needs --dry-run.' );
+		}
+
 		return array(
 			'source'       => $source,
 			'ids'          => $has_ids ? self::ids_from( $assoc_args['ids'] ) : null,
 			'limit'        => array_key_exists( 'limit', $assoc_args ) ? self::number_from( $assoc_args['limit'], '--limit', false ) : null,
 			'after_id'     => array_key_exists( 'after-id', $assoc_args ) ? self::number_from( $assoc_args['after-id'], '--after-id', true ) : null,
 			'dry_run'      => ! empty( $assoc_args['dry-run'] ),
+			'format'       => $format,
 			'sleep'        => array_key_exists( 'sleep', $assoc_args ) ? self::number_from( $assoc_args['sleep'], '--sleep', true ) : Batch_Runner::DEFAULT_SLEEP_SECONDS,
 			'max_failures' => array_key_exists( 'max-failures', $assoc_args ) ? self::number_from( $assoc_args['max-failures'], '--max-failures', false ) : Batch_Runner::DEFAULT_MAX_FAILURES,
 		);

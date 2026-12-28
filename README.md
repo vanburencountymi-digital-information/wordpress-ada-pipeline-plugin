@@ -124,6 +124,22 @@ wp ada-remediation sync-results --ids=12,15,40                  # an exact list
   failures in a row. It then prints the `--after-id` to carry on from.
 - `--sleep=<seconds>` waits between files. The exit code is 1 if any file failed or it stopped early.
 
+### Listing files for the local backfill
+
+```
+wp ada-remediation sync-results <source> --all --dry-run --format=csv > ~/manifest-2026-12-23.csv
+```
+
+This writes one line per file the sync would send: `sequence,key,external_id,content_hash`, lowest
+attachment ID first, with no header. The pipeline's `remediate_manifest_pdfs_local` command reads it.
+
+- The files must be in a bucket through Advanced Media Offloader; `key` is each file's path there.
+- A file that can't be listed is named on screen with the reason, and the command exits with 1.
+- Write it outside the web root, as above, so nobody can download the list.
+- Once a backfill has started, keep its manifest unchanged: a new list counts as a new backfill, so
+  write it to a new file name.
+- A file with no local copy is downloaded to work out its hash, so a large site takes a while.
+
 ## Testing
 
 ```
