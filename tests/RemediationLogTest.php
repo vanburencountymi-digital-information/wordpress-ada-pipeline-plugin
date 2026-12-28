@@ -212,4 +212,33 @@ class RemediationLogTest extends TestCase
             'a warning' => [static fn (string $message) => Remediation_Log::record_warning(42, '', '', $message)],
         ];
     }
+
+    /**
+     * @dataProvider stored_reasons
+     */
+    public function test_the_latest_failure_reason_is_read_from_the_newest_error_row(?string $stored, ?string $expected): void
+    {
+        $wpdb = Mockery::mock('wpdb');
+        $wpdb->prefix = 'wp_';
+        $GLOBALS['wpdb'] = $wpdb;
+        // Newest error row first, so an older failure's reason is never shown for a newer one.
+        $wpdb->shouldReceive('prepare')->once()->with(
+            Mockery::on(static fn (string $sql): bool => str_contains($sql, 'badge = %s') && str_contains($sql, 'ORDER BY id DESC LIMIT 1')),
+            'wp_ada_remediation_log',
+            42,
+            'error'
+        )->andReturn('the query');
+        $wpdb->shouldReceive('get_var')->once()->with('the query')->andReturn($stored);
+
+        $this->assertSame($expected, Remediation_Log::latest_failure_reason(42));
+    }
+
+    public function stored_reasons(): array
+    {
+        return [
+            'a reason' => ['The pipeline answered HTTP 502.', 'The pipeline answered HTTP 502.'],
+            'an error row with none (a webhook error)' => [null, null],
+            'an empty one' => ['', null],
+        ];
+    }
 }

@@ -9,8 +9,8 @@ namespace AdaRemediationClient;
 
 /**
  * Generic color-only remediation status column for the Media Library attachment
- * list. Reads only attachment-level postmeta (see Client::store_submission_result
- * and Webhook::handle) — with no other dependencies.
+ * list. Reads attachment-level postmeta (see Client::store_submission_result and
+ * Webhook::handle), and for a failed file the reason in Remediation_Log.
  */
 class Media_Library_Badge_Column {
 
@@ -77,7 +77,21 @@ class Media_Library_Badge_Column {
 		printf(
 			'<span class="ada-remediation-badge" style="display:inline-block;width:12px;height:12px;border-radius:50%%;background:%s;" title="%s"></span>',
 			esc_attr( self::BADGE_COLORS[ $badge ] ?? self::BADGE_COLORS[ Submission_State_Service::BADGE_ERROR ] ),
-			esc_attr( self::TOOLTIP_LABELS[ $badge ] ?? self::TOOLTIP_LABELS[ Submission_State_Service::BADGE_ERROR ] )
+			esc_attr( self::tooltip( $badge, $attachment_id ) )
 		);
+	}
+
+	/**
+	 * The hover text for a badge, with the reason after it for a failed file.
+	 *
+	 * @param string $badge         The attachment's badge.
+	 * @param int    $attachment_id The attachment.
+	 * @return string
+	 */
+	private static function tooltip( string $badge, int $attachment_id ): string {
+		$label  = self::TOOLTIP_LABELS[ $badge ] ?? self::TOOLTIP_LABELS[ Submission_State_Service::BADGE_ERROR ];
+		$reason = Submission_State_Service::BADGE_ERROR === $badge ? Remediation_Log::latest_failure_reason( $attachment_id ) : null;
+
+		return null === $reason ? $label : $label . ': ' . $reason;
 	}
 }

@@ -262,4 +262,27 @@ class Batch_CommandTest extends TestCase
 
         Batch_Command::run(array('documents'), array('all' => true));
     }
+
+    /**
+     * @dataProvider progress_outcomes
+     */
+    public function test_a_failed_file_is_reported_with_its_reason(string $outcome, ?string $reason, string $expected): void
+    {
+        $wpdb = \Mockery::mock('wpdb');
+        $wpdb->prefix = 'wp_';
+        $wpdb->shouldReceive('prepare')->andReturn('the query');
+        $wpdb->shouldReceive('get_var')->andReturn($reason);
+        $GLOBALS['wpdb'] = $wpdb;
+
+        $this->assertSame($expected, Batch_Command::outcome_text(42, $outcome));
+    }
+
+    public function progress_outcomes(): array
+    {
+        return [
+            'failed' => ['failed', 'Could not read the file.', 'failed (Could not read the file.)'],
+            'failed with nothing logged' => ['failed', null, 'failed'],
+            'not a failure' => ['imported', 'An old reason.', 'imported'],
+        ];
+    }
 }

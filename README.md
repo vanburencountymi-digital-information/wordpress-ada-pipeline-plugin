@@ -75,7 +75,8 @@ Status" column, updating automatically as the file moves through checking:
 | 🔴 Red | Remediated, critical or unclassified issues remain |
 | ⚫ Gray | No result available (check failed, or was skipped) |
 
-Hover over the dot for the same information as text.
+Hover over the dot for the same information as text. For a file that failed to send, it also says
+why, and so does `sync-results` when it reports the file as failed.
 
 ## For developers
 

@@ -234,11 +234,9 @@ class Webhook {
 		Submission_State_Service::mark_result( $attachment_id, $badge );
 		Submission_State_Service::mark_checked( $attachment_id, current_time( 'mysql', true ) );
 
-		Remediation_Log::record(
+		self::log_result(
 			$attachment_id,
-			(string) $data['remediation_id'],
-			(string) ( $data['document_id'] ?? '' ),
-			(string) ( $data['pipeline_version'] ?? '' ),
+			$data,
 			$badge,
 			self::step_json( $data, self::STEP_PRECHECK ),
 			self::step_json( $data, self::STEP_POSTCHECK )
@@ -259,11 +257,14 @@ class Webhook {
 	}
 
 	/**
-	 * Writes an already applied job's badge again, without logging or firing RESULT_HOOK. For a file
-	 * that a later submit left pending or failed although it has this result.
+	 * Writes an already applied job's badge again, without firing RESULT_HOOK. For a file that a
+	 * later submit left pending or failed although it has this result.
 	 *
 	 * Only over those two. A queued or retrying file may have a submit still to run, however late,
 	 * and that submit is dropped if the badge has changed.
+	 *
+	 * Only the error badge is logged, with no reason: the reason shown for one comes from the newest
+	 * error row, which would otherwise be a later submit's.
 	 *
 	 * @param int   $attachment_id The attachment.
 	 * @param array $data          As for apply_result().
@@ -278,9 +279,37 @@ class Webhook {
 			return false;
 		}
 
+		// Before the badge, so a run killed between the two does this again instead of leaving the
+		// row out.
+		if ( Submission_State_Service::BADGE_ERROR === $badge ) {
+			self::log_result( $attachment_id, $data, $badge );
+		}
+
 		Submission_State_Service::mark_result( $attachment_id, $badge );
 
 		return true;
+	}
+
+	/**
+	 * Writes a finished job's row in the remediation log.
+	 *
+	 * @param int         $attachment_id  The attachment.
+	 * @param array       $data           As for apply_result().
+	 * @param string      $badge          The badge the job gives.
+	 * @param string|null $precheck_json  The precheck step's JSON, if any.
+	 * @param string|null $postcheck_json The postcheck step's JSON, if any.
+	 * @return void
+	 */
+	private static function log_result( int $attachment_id, array $data, string $badge, ?string $precheck_json = null, ?string $postcheck_json = null ): void {
+		Remediation_Log::record(
+			$attachment_id,
+			(string) $data['remediation_id'],
+			(string) ( $data['document_id'] ?? '' ),
+			(string) ( $data['pipeline_version'] ?? '' ),
+			$badge,
+			$precheck_json,
+			$postcheck_json
+		);
 	}
 
 	/**

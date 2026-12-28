@@ -97,13 +97,30 @@ class Batch_Command {
 				$options['dry_run'],
 				$options['sleep'],
 				$options['max_failures'],
-				array( Command_Console::class, 'progress' )
+				static function ( int $attachment_id, string $outcome ): void {
+					Command_Console::progress( $attachment_id, self::outcome_text( $attachment_id, $outcome ) );
+				}
 			);
 		} catch ( \InvalidArgumentException | \RuntimeException $e ) {
 			\WP_CLI::error( $e->getMessage() );
 		}
 
 		Command_Console::finish( $report );
+	}
+
+	/**
+	 * What to print for one file: its outcome, with the reason if it failed.
+	 *
+	 * Only for the sync, whose failures are all logged submits.
+	 *
+	 * @param int    $attachment_id The attachment.
+	 * @param string $outcome       A Batch_Report outcome.
+	 * @return string
+	 */
+	public static function outcome_text( int $attachment_id, string $outcome ): string {
+		$reason = Batch_Report::FAILED === $outcome ? Remediation_Log::latest_failure_reason( $attachment_id ) : null;
+
+		return null === $reason ? $outcome : sprintf( '%s (%s)', $outcome, $reason );
 	}
 
 	/**

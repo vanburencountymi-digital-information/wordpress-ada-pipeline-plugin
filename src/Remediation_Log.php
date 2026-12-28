@@ -159,6 +159,32 @@ class Remediation_Log {
 	}
 
 	/**
+	 * Why an attachment's latest failed attempt failed.
+	 *
+	 * Reads the newest error row, not the newest row with a reason: a failure the pipeline reported
+	 * itself logs none, and must not show an older one's. Best effort: if the newest row could not
+	 * be written, the one before it is read.
+	 *
+	 * @param int $attachment_id The attachment.
+	 * @return string|null Null if that row has no reason, or there is no such row.
+	 */
+	public static function latest_failure_reason( int $attachment_id ): ?string {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- a plugin-owned custom table, read fresh.
+		$reason = $wpdb->get_var(
+			$wpdb->prepare(
+				'SELECT warning_message FROM %i WHERE attachment_id = %d AND badge = %s ORDER BY id DESC LIMIT 1',
+				self::table_name(),
+				$attachment_id,
+				Submission_State_Service::BADGE_ERROR
+			)
+		);
+
+		return null === $reason || '' === $reason ? null : (string) $reason;
+	}
+
+	/**
 	 * A message the database will take. It refuses the whole row if a value has invalid bytes or is
 	 * too long, and messages can carry text from outside the plugin.
 	 *

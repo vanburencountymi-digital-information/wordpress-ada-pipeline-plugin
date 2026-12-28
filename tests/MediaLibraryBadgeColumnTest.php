@@ -70,6 +70,7 @@ class MediaLibraryBadgeColumnTest extends TestCase
                 return $value;
             },
         ]);
+        $this->mock_logged_reason(null);
 
         ob_start();
         Media_Library_Badge_Column::render_column(Media_Library_Badge_Column::COLUMN, 42);
@@ -93,5 +94,38 @@ class MediaLibraryBadgeColumnTest extends TestCase
             'error (error/skipped)' => ['error', '#616161', 'No remediation result available'],
             'unknown value falls back to error' => ['something-new', '#616161', 'No remediation result available'],
         ];
+    }
+
+    /**
+     * @dataProvider reasons_by_badge
+     */
+    public function test_the_reason_is_shown_only_on_a_failed_badge(string $badge, string $tooltip): void
+    {
+        WP_Mock::userFunction('get_post_meta', ['return' => $badge]);
+        WP_Mock::userFunction('esc_attr', ['return' => static fn (string $value): string => $value]);
+        $this->mock_logged_reason('The pipeline answered HTTP 502.');
+
+        ob_start();
+        Media_Library_Badge_Column::render_column(Media_Library_Badge_Column::COLUMN, 42);
+
+        $this->assertStringContainsString('title="' . $tooltip . '"', ob_get_clean());
+    }
+
+    public static function reasons_by_badge(): array
+    {
+        return [
+            'failed' => ['error', 'No remediation result available: The pipeline answered HTTP 502.'],
+            'waiting again after a failure' => ['pending', 'Remediation in progress'],
+            'an adapter\'s own badge' => ['something-new', 'No remediation result available'],
+        ];
+    }
+
+    private function mock_logged_reason(?string $reason): void
+    {
+        $wpdb = \Mockery::mock('wpdb');
+        $wpdb->prefix = 'wp_';
+        $wpdb->shouldReceive('prepare')->andReturn('the query');
+        $wpdb->shouldReceive('get_var')->andReturn($reason);
+        $GLOBALS['wpdb'] = $wpdb;
     }
 }
