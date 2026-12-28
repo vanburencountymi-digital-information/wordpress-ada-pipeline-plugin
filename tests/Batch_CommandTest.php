@@ -239,4 +239,27 @@ class Batch_CommandTest extends TestCase
         $this->assertSame(1, $result);
         $this->assertContains('The manifest is incomplete: writing it failed. Do not use it.', $said);
     }
+
+    /**
+     * @runInSeparateProcess
+     * @preserveGlobalState disabled
+     */
+    public function test_a_source_that_cannot_read_the_database_ends_with_its_message(): void
+    {
+        require __DIR__ . '/WpCliStub.php';
+        class_alias(WpCliStub::class, 'WP_CLI');
+        define('ADA_REMEDIATION_API_BASE_URL', 'https://pipeline.example');
+        define('ADA_REMEDIATION_API_TOKEN', 'token');
+        define('ADA_REMEDIATION_WEBHOOK_SECRET', str_repeat('s', 64));
+        WP_Mock::onFilter(Bulk_Sources::FILTER)->with(array())->reply(array(
+            'documents' => static function (): array {
+                throw new \RuntimeException('Could not list the Documents PDFs.');
+            },
+        ));
+
+        $this->expectException(\DomainException::class);
+        $this->expectExceptionMessage('Could not list the Documents PDFs.');
+
+        Batch_Command::run(array('documents'), array('all' => true));
+    }
 }
