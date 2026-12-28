@@ -191,7 +191,7 @@ class Client {
 		$delay = Retry_Policy::from_constants()->delay_after( $result, $retry );
 
 		if ( null === $delay ) {
-			self::fail_and_mark( $attachment_id );
+			self::fail_and_mark( $attachment_id, Failure_Reason::STILL_BUSY );
 
 			return;
 		}
@@ -207,18 +207,19 @@ class Client {
 
 		// A file left retrying with no event would look in flight for a while and then never be sent.
 		if ( ! Plugin::schedule_once( Plugin::SUBMIT_ATTACHMENT_HOOK, array( $attachment_id, $context, $retry, $next_try_at ), $next_try_at ) ) {
-			self::fail_and_mark( $attachment_id );
+			self::fail_and_mark( $attachment_id, Failure_Reason::RETRY_NOT_SCHEDULED );
 		}
 	}
 
 	/**
 	 * Marks the submission failed and says so.
 	 *
-	 * @param int $attachment_id The attachment whose submission failed.
+	 * @param int    $attachment_id The attachment whose submission failed.
+	 * @param string $reason        Why, for the log. See Failure_Reason.
 	 * @return Submit_Result Always failed.
 	 */
-	private static function fail_and_mark( int $attachment_id ): Submit_Result {
-		self::mark_submission_failed( $attachment_id );
+	private static function fail_and_mark( int $attachment_id, string $reason ): Submit_Result {
+		self::mark_submission_failed( $attachment_id, $reason );
 
 		return Submit_Result::failed();
 	}
@@ -236,7 +237,7 @@ class Client {
 		$file_contents = self::read_attachment_contents( $attachment_id );
 
 		if ( false === $file_contents || null === $file_contents ) {
-			return self::fail_and_mark( $attachment_id );
+			return self::fail_and_mark( $attachment_id, Failure_Reason::UNREADABLE_FILE );
 		}
 
 		$filename = basename( (string) get_attached_file( $attachment_id ) );
@@ -270,7 +271,7 @@ class Client {
 		);
 
 		if ( is_wp_error( $response ) ) {
-			return self::fail_and_mark( $attachment_id );
+			return self::fail_and_mark( $attachment_id, Failure_Reason::unreachable( $response ) );
 		}
 
 		// Quota headers ride on every response, success or limit, so they are attached here and not
@@ -304,11 +305,11 @@ class Client {
 		}
 
 		if ( ! self::is_success_status( $code ) ) {
-			return self::fail_and_mark( $attachment_id );
+			return self::fail_and_mark( $attachment_id, Failure_Reason::http_status( (int) $code ) );
 		}
 
 		if ( ! self::store_submission_result( $attachment_id, wp_remote_retrieve_body( $response ) ) ) {
-			return self::fail_and_mark( $attachment_id );
+			return self::fail_and_mark( $attachment_id, Failure_Reason::NO_JOB_ID );
 		}
 
 		return Submit_Result::submitted();
@@ -570,13 +571,14 @@ class Client {
 	 * so the log row leaves those empty/null — the table's own column defaults already
 	 * support that.
 	 *
-	 * @param int $attachment_id The attachment whose submission failed.
+	 * @param int    $attachment_id The attachment whose submission failed.
+	 * @param string $reason        Why, for the log. See Failure_Reason.
 	 * @return void
 	 */
-	public static function mark_submission_failed( int $attachment_id ): void {
+	public static function mark_submission_failed( int $attachment_id, string $reason ): void {
 		Submission_State_Service::mark_error( $attachment_id );
 
-		Remediation_Log::record( $attachment_id, '', '', '', Submission_State_Service::BADGE_ERROR, null, null );
+		Remediation_Log::record( $attachment_id, '', '', '', Submission_State_Service::BADGE_ERROR, null, null, $reason );
 	}
 
 	/**

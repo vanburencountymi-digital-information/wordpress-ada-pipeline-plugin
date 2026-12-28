@@ -96,9 +96,10 @@ class RemediationLogTest extends TestCase
                     'badge' => 'yellow',
                     'precheck_json' => '{"step":"precheck"}',
                     'postcheck_json' => '{"step":"postcheck"}',
+                    'warning_message' => null,
                     'created_gmt' => '2026-09-28 12:00:00',
                 ],
-                ['%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s']
+                ['%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s']
             );
 
         Remediation_Log::record(
@@ -182,5 +183,33 @@ class RemediationLogTest extends TestCase
         $this->assertMatchesRegularExpression('/PRIMARY KEY {2}\(/', $captured_sql);
         $this->assertDoesNotMatchRegularExpression('/PRIMARY KEY {3,}\(/', $captured_sql);
         $this->assertMatchesRegularExpression('/^\s*warning_message\s+text\s+NULL,?\s*$/m', $captured_sql);
+    }
+
+    /**
+     * @dataProvider writers_of_a_message
+     */
+    public function test_a_message_is_cleaned_of_invalid_bytes_and_cut_short(\Closure $write): void
+    {
+        $wpdb = Mockery::mock('wpdb');
+        $wpdb->prefix = 'wp_';
+        $GLOBALS['wpdb'] = $wpdb;
+        WP_Mock::userFunction('current_time', ['return' => '2026-09-28 12:00:00']);
+        $stored = null;
+        $wpdb->shouldReceive('insert')->once()->andReturnUsing(static function ($table, array $row) use (&$stored): void {
+            $stored = $row['warning_message'];
+        });
+
+        $write("timed\xE9 out <a> &amp; " . str_repeat('é', 1000));
+
+        $this->assertStringStartsWith("timed\u{FFFD} out <a> &amp; é", $stored);
+        $this->assertSame(Remediation_Log::MAX_MESSAGE_LENGTH, mb_strlen($stored));
+    }
+
+    public function writers_of_a_message(): array
+    {
+        return [
+            'a failure reason' => [static fn (string $message) => Remediation_Log::record(42, '', '', '', 'error', null, null, $message)],
+            'a warning' => [static fn (string $message) => Remediation_Log::record_warning(42, '', '', $message)],
+        ];
     }
 }

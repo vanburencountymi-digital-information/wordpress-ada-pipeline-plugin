@@ -253,7 +253,7 @@ class ClientTest extends TestCase
             'return' => ['errors' => ['http_request_failed' => ['Could not resolve host']]],
         ]);
         WP_Mock::userFunction('wp_remote_post', ['times' => 0]);
-        $this->expect_failure_badge_write(42);
+        $this->expect_failure_badge_write(42, 'Could not read the file.');
 
         $this->assertFalse(Client::submit_attachment(42));
         $this->assertConditionsMet();
@@ -284,7 +284,7 @@ class ClientTest extends TestCase
         ]);
         // A rejected submission has no remediation_id/content_hash/pipeline_version to store —
         // only the error badge and a log row (DIC-2004).
-        $this->expect_failure_badge_write(42);
+        $this->expect_failure_badge_write(42, 'The pipeline answered HTTP 401.');
 
         $this->assertFalse(Client::submit_attachment(42));
         $this->assertConditionsMet();
@@ -315,7 +315,7 @@ class ClientTest extends TestCase
             'return' => ['response' => ['code' => 200], 'body' => $body],
         ]);
         // Only the error badge and a log row; no pending badge, no stored id.
-        $this->expect_failure_badge_write(42);
+        $this->expect_failure_badge_write(42, 'The pipeline\'s reply had no job ID.');
 
         $this->assertFalse(Client::submit_attachment(42));
         $this->assertConditionsMet();
@@ -382,7 +382,23 @@ class ClientTest extends TestCase
             'return' => ['response' => ['code' => 404], 'body' => '<html>Not Found</html>'],
         ]);
         WP_Mock::userFunction('wp_remote_post', ['times' => 0]);
-        $this->expect_failure_badge_write(42);
+        $this->expect_failure_badge_write(42, 'Could not read the file.');
+
+        $this->assertFalse(Client::submit_attachment(42));
+        $this->assertConditionsMet();
+    }
+
+    /**
+     * @runInSeparateProcess
+     * @preserveGlobalState disabled
+     */
+    public function test_a_submit_that_never_reaches_the_pipeline_logs_the_connection_error(): void
+    {
+        $this->define_config_constants();
+        $this->mock_wp_http_helpers();
+        $this->mock_free_pdf();
+        $this->mock_local_pdf_and_post(new \WP_Error('http_request_failed', 'cURL error 28: Operation timed out'));
+        $this->expect_failure_badge_write(42, 'Could not reach the pipeline: cURL error 28: Operation timed out');
 
         $this->assertFalse(Client::submit_attachment(42));
         $this->assertConditionsMet();
@@ -393,7 +409,7 @@ class ClientTest extends TestCase
      * remediation_id/content_hash/pipeline_version to store — only the error badge
      * and a log row with those fields left empty/null (DIC-2004).
      */
-    private function expect_failure_badge_write(int $attachment_id): void
+    private function expect_failure_badge_write(int $attachment_id, string $reason): void
     {
         WP_Mock::userFunction('update_post_meta')
             ->with($attachment_id, '_ada_remediation_badge', 'error')
@@ -405,8 +421,9 @@ class ClientTest extends TestCase
         $wpdb->prefix = 'wp_';
         $wpdb->shouldReceive('insert')->once()->with(
             'wp_ada_remediation_log',
-            Mockery::on(function (array $row) use ($attachment_id): bool {
+            Mockery::on(function (array $row) use ($attachment_id, $reason): bool {
                 return $row['attachment_id'] === $attachment_id
+                    && $row['warning_message'] === $reason
                     && $row['remediation_id'] === ''
                     && $row['content_hash'] === ''
                     && $row['pipeline_version'] === ''
@@ -775,7 +792,7 @@ class ClientTest extends TestCase
             'return' => ['errors' => ['http_request_failed' => ['Could not resolve host']]],
         ]);
         WP_Mock::userFunction('wp_remote_post', ['times' => 0]);
-        $this->expect_failure_badge_write(42);
+        $this->expect_failure_badge_write(42, 'Could not read the file.');
 
         $this->assertSame(Submit_Result::FAILED, Client::submit_with_result(42)->outcome());
         $this->assertConditionsMet();
@@ -1005,7 +1022,7 @@ class ClientTest extends TestCase
             'headers' => ['x-ratelimit-remaining' => '3'],
             'body' => 'oops',
         ]);
-        $this->expect_failure_badge_write(42);
+        $this->expect_failure_badge_write(42, 'The pipeline answered HTTP 500.');
 
         $result = Client::submit_with_result(42);
 
@@ -1135,7 +1152,7 @@ class ClientTest extends TestCase
         $this->mock_wp_http_helpers();
         $this->mock_free_pdf();
         $this->mock_local_pdf_and_post(['response' => ['code' => 404], 'body' => '{"detail":"Not found."}']);
-        $this->expect_failure_badge_write(42);
+        $this->expect_failure_badge_write(42, 'The pipeline answered HTTP 404.');
 
         $result = Client::submit_with_result(42);
 
@@ -1156,7 +1173,7 @@ class ClientTest extends TestCase
         $this->mock_wp_http_helpers();
         $this->mock_free_pdf();
         $this->mock_local_pdf_and_post(['response' => ['code' => 401], 'body' => '{"detail":"Invalid token."}']);
-        $this->expect_failure_badge_write(42);
+        $this->expect_failure_badge_write(42, 'The pipeline answered HTTP 401.');
 
         $result = Client::submit_with_result(42, array(Client::CONTEXT_DEDUPE_ONLY => true));
 
@@ -1201,7 +1218,7 @@ class ClientTest extends TestCase
         $this->mock_wp_http_helpers();
         $this->mock_free_pdf();
         $this->mock_local_pdf_and_post(['response' => ['code' => 404], 'body' => $body]);
-        $this->expect_failure_badge_write(42);
+        $this->expect_failure_badge_write(42, 'The pipeline answered HTTP 404.');
 
         $result = Client::submit_with_result(42, array(Client::CONTEXT_DEDUPE_ONLY => true));
 
@@ -1225,8 +1242,10 @@ class ClientTest extends TestCase
 
     /**
      * Gives the PDF a readable local file and has wp_remote_post() answer with $response.
+     *
+     * @param array|\WP_Error $response What wp_remote_post() answers.
      */
-    private function mock_local_pdf_and_post(array $response): void
+    private function mock_local_pdf_and_post($response): void
     {
         WP_Mock::userFunction('get_attached_file', ['return' => '/uploads/report.pdf']);
         WP_Mock::userFunction('AdaRemediationClient\\file_exists', ['return' => true]);
@@ -1345,7 +1364,7 @@ class ClientTest extends TestCase
         $this->mock_claimable_pdf($due);
         $this->mock_local_pdf_and_post(['response' => ['code' => 429], 'body' => '{"limit":"max_at_once"}']);
         // The 5th retry was the last: this is the 6th try, so there is no 7th.
-        $this->expect_failure_badge_write(42);
+        $this->expect_failure_badge_write(42, 'The pipeline was still busy after the last retry.');
         WP_Mock::userFunction('wp_schedule_single_event', ['times' => 0]);
 
         Client::submit_scheduled(42, [], 5, $due);
@@ -1367,7 +1386,7 @@ class ClientTest extends TestCase
         WP_Mock::userFunction('wp_next_scheduled', ['return' => false]);
         // The stamp and the retrying badge are written first, then the failure replaces the badge.
         // The specific expectation comes first: Mockery uses the first one that matches.
-        $this->expect_failure_badge_write(42);
+        $this->expect_failure_badge_write(42, 'Could not schedule the next try.');
         WP_Mock::userFunction('update_post_meta', ['return' => true]);
 
         Client::submit_scheduled(42);
@@ -1629,7 +1648,7 @@ class ClientTest extends TestCase
     {
         WP_Mock::userFunction('is_wp_error', [
             'return' => static function ($thing): bool {
-                return is_array($thing) && array_key_exists('errors', $thing);
+                return $thing instanceof \WP_Error || (is_array($thing) && array_key_exists('errors', $thing));
             },
         ]);
         WP_Mock::userFunction('add_query_arg', [

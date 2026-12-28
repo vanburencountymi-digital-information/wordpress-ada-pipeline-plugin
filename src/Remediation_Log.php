@@ -18,6 +18,11 @@ class Remediation_Log {
 	public const DB_VERSION = '1.1';
 
 	/**
+	 * The most characters kept of a row's free-text message.
+	 */
+	public const MAX_MESSAGE_LENGTH = 500;
+
+	/**
 	 * The log table's fully-prefixed name.
 	 *
 	 * @return string
@@ -86,6 +91,7 @@ class Remediation_Log {
 	 * @param string      $badge            The derived badge color for this attempt.
 	 * @param string|null $precheck_json    The precheck verification step's JSON, if any.
 	 * @param string|null $postcheck_json   The postcheck verification step's JSON, if any.
+	 * @param string|null $failure_reason   Why the attempt failed, if it did.
 	 * @return void
 	 */
 	public static function record(
@@ -95,7 +101,8 @@ class Remediation_Log {
 		string $pipeline_version,
 		string $badge,
 		?string $precheck_json,
-		?string $postcheck_json
+		?string $postcheck_json,
+		?string $failure_reason = null
 	): void {
 		global $wpdb;
 
@@ -110,9 +117,10 @@ class Remediation_Log {
 				'badge'            => $badge,
 				'precheck_json'    => $precheck_json,
 				'postcheck_json'   => $postcheck_json,
+				'warning_message'  => null === $failure_reason ? null : self::storable_message( $failure_reason ),
 				'created_gmt'      => current_time( 'mysql', true ),
 			),
-			array( '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s' )
+			array( '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s' )
 		);
 	}
 
@@ -143,10 +151,25 @@ class Remediation_Log {
 				'attachment_id'    => $attachment_id,
 				'remediation_id'   => $remediation_id,
 				'pipeline_version' => $pipeline_version,
-				'warning_message'  => $message,
+				'warning_message'  => self::storable_message( $message ),
 				'created_gmt'      => current_time( 'mysql', true ),
 			),
 			array( '%d', '%s', '%s', '%s', '%s' )
 		);
+	}
+
+	/**
+	 * A message the database will take. It refuses the whole row if a value has invalid bytes or is
+	 * too long, and messages can carry text from outside the plugin.
+	 *
+	 * @param string $message The message.
+	 * @return string
+	 */
+	private static function storable_message( string $message ): string {
+		// Swaps each invalid byte for a replacement character. Not wp_check_invalid_utf8(): on
+		// WordPress 6.8 it can return nothing at all for such text.
+		$valid = htmlspecialchars_decode( htmlspecialchars( $message, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8' ), ENT_NOQUOTES );
+
+		return mb_substr( $valid, 0, self::MAX_MESSAGE_LENGTH );
 	}
 }
