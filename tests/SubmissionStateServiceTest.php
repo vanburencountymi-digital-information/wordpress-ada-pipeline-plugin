@@ -746,4 +746,36 @@ class SubmissionStateServiceTest extends TestCase
             },
         ]);
     }
+
+    public function test_unfinished_ids_come_back_as_numbers(): void
+    {
+        global $wpdb;
+        $wpdb = Mockery::mock();
+        $wpdb->posts = 'wp_posts';
+        $wpdb->postmeta = 'wp_postmeta';
+        $wpdb->last_error = '';
+        $wpdb->shouldReceive('prepare')
+            ->once()
+            ->with(Mockery::type('string'), array(40, 'attachment', 'application/pdf', '_ada_remediation_badge', 'queued', 'retrying', 'pending', 'error', 5))
+            ->andReturn('sql');
+        $wpdb->shouldReceive('get_col')->with('sql')->andReturn(array('41', '57'));
+
+        $this->assertSame(array(41, 57), Submission_State_Service::unfinished_ids(5, 40));
+    }
+
+    public function test_a_failed_listing_is_not_an_empty_one(): void
+    {
+        global $wpdb;
+        $wpdb = Mockery::mock();
+        $wpdb->posts = 'wp_posts';
+        $wpdb->postmeta = 'wp_postmeta';
+        $wpdb->last_error = 'gone away';
+        $wpdb->shouldReceive('prepare')->andReturn('sql');
+        $wpdb->shouldReceive('get_col')->andReturn(array());
+        WP_Mock::userFunction('esc_html', array('return_arg' => 0));
+
+        $this->expectException(\RuntimeException::class);
+
+        Submission_State_Service::unfinished_ids();
+    }
 }

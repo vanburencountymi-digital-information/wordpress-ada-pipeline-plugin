@@ -2,6 +2,7 @@
 
 namespace AdaRemediationClient\Tests;
 
+use AdaRemediationClient\Bulk_Loop;
 use AdaRemediationClient\Batch_Report;
 use AdaRemediationClient\Batch_Runner;
 use AdaRemediationClient\Submission_State_Service;
@@ -303,10 +304,10 @@ class Batch_RunnerTest extends TestCase
     public function test_by_default_it_stops_after_the_default_number_of_failures_in_a_row(): void
     {
         $failed = Submit_Result::failed();
-        $ids = range(1, Batch_Runner::DEFAULT_MAX_FAILURES + 2);
+        $ids = range(1, Bulk_Loop::DEFAULT_MAX_FAILURES + 2);
         $report = $this->runner(array_fill_keys($ids, $failed))->run($ids);
 
-        $this->assertSame(Batch_Runner::DEFAULT_MAX_FAILURES, count($this->submitted));
+        $this->assertSame(Bulk_Loop::DEFAULT_MAX_FAILURES, count($this->submitted));
         $this->assertSame(Batch_Report::STOP_TOO_MANY_FAILURES, $report->stopped_because());
     }
 

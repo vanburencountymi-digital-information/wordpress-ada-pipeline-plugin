@@ -102,9 +102,10 @@ class File_Replacer {
 	 * @return string|false
 	 */
 	private static function download_remote_file( string $url ) {
-		$response = Client::authenticated_get( $url );
+		// WordPress's 5 second default is too short for a large PDF.
+		$response = Client::authenticated_get( $url, array( 'timeout' => Client::FILE_TRANSFER_TIMEOUT_SECONDS ) );
 
-		if ( is_wp_error( $response ) || ! self::is_success_status( wp_remote_retrieve_response_code( $response ) ) ) {
+		if ( is_wp_error( $response ) || ! Client::is_success_status( wp_remote_retrieve_response_code( $response ) ) ) {
 			return false;
 		}
 
@@ -144,17 +145,7 @@ class File_Replacer {
 
 		$response = wp_remote_head( wp_get_attachment_url( $attachment_id ) );
 
-		return ! is_wp_error( $response ) && self::is_success_status( wp_remote_retrieve_response_code( $response ) );
-	}
-
-	/**
-	 * Whether an HTTP status code is a 2xx success.
-	 *
-	 * @param int $status_code The status code to check.
-	 * @return bool
-	 */
-	private static function is_success_status( int $status_code ): bool {
-		return $status_code >= 200 && $status_code < 300;
+		return ! is_wp_error( $response ) && Client::is_success_status( wp_remote_retrieve_response_code( $response ) );
 	}
 
 	/**

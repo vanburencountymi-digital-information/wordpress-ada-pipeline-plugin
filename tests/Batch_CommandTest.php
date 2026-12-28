@@ -2,6 +2,7 @@
 
 namespace AdaRemediationClient\Tests;
 
+use AdaRemediationClient\Bulk_Loop;
 use AdaRemediationClient\Batch_Command;
 use AdaRemediationClient\Batch_Runner;
 use AdaRemediationClient\Bulk_Sources;
@@ -29,7 +30,7 @@ class Batch_CommandTest extends TestCase
         $this->assertNull($options['after_id']);
         $this->assertFalse($options['dry_run']);
         $this->assertSame(Batch_Runner::DEFAULT_SLEEP_SECONDS, $options['sleep']);
-        $this->assertSame(Batch_Runner::DEFAULT_MAX_FAILURES, $options['max_failures']);
+        $this->assertSame(Bulk_Loop::DEFAULT_MAX_FAILURES, $options['max_failures']);
     }
 
     public function test_every_option_is_read(): void

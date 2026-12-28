@@ -22,11 +22,6 @@ class Batch_Runner {
 	public const DEFAULT_SLEEP_SECONDS = 0;
 
 	/**
-	 * Failures in a row that stop a run, when no other number is asked for.
-	 */
-	public const DEFAULT_MAX_FAILURES = 5;
-
-	/**
 	 * Sends one attachment and returns a Submit_Result. Called with the ID and a "still wanted"
 	 * callback to run once the file's claim is held.
 	 *
@@ -86,9 +81,7 @@ class Batch_Runner {
 
 	/**
 	 * Handles each file in turn.
-	 *
-	 * Stops at once on a rate limit (a retry belongs to a later run), and after $max_failures files
-	 * in a row fail (so a pipeline that is down is not hammered).
+	 * See Bulk_Loop for when a run stops early.
 	 *
 	 * @param int[]         $ids           The attachments, in the order to handle them.
 	 * @param bool          $dry_run       Say what would happen without sending anything.
@@ -97,51 +90,26 @@ class Batch_Runner {
 	 * @param callable|null $progress      Called with the ID and outcome after each file.
 	 * @return Batch_Report
 	 */
-	public function run( array $ids, bool $dry_run = false, int $sleep_seconds = self::DEFAULT_SLEEP_SECONDS, int $max_failures = self::DEFAULT_MAX_FAILURES, ?callable $progress = null ): Batch_Report {
-		$report   = new Batch_Report();
-		$failures = 0;
-		$sent_one = false;
+	public function run( array $ids, bool $dry_run = false, int $sleep_seconds = self::DEFAULT_SLEEP_SECONDS, int $max_failures = Bulk_Loop::DEFAULT_MAX_FAILURES, ?callable $progress = null ): Batch_Report {
+		return Bulk_Loop::run(
+			$ids,
+			function ( int $attachment_id ) use ( $dry_run ): ?string {
+				$outcome = $this->outcome_without_sending( $attachment_id );
 
-		foreach ( $ids as $attachment_id ) {
-			$outcome = $this->outcome_without_sending( $attachment_id );
-			$sent    = false;
-
-			if ( null === $outcome && $dry_run ) {
-				$outcome = Batch_Report::WOULD_IMPORT;
-			}
-
-			if ( null === $outcome ) {
-				if ( $sent_one && $sleep_seconds > 0 ) {
-					( $this->sleep )( $sleep_seconds );
+				if ( null === $outcome && $dry_run ) {
+					return Batch_Report::WOULD_IMPORT;
 				}
 
-				$outcome  = self::outcome_of( ( $this->submit )( $attachment_id, $this->still_wanted( $attachment_id ) ) );
-				$sent     = true;
-				$sent_one = true;
-			}
-
-			$report->add( $attachment_id, $outcome );
-			if ( null !== $progress ) {
-				$progress( $attachment_id, $outcome );
-			}
-
-			if ( Batch_Report::RATE_LIMITED === $outcome ) {
-				$report->stop( Batch_Report::STOP_RATE_LIMITED );
-				break;
-			}
-
-			// Only files that were sent count: one that was passed over says nothing about the pipeline.
-			if ( $sent ) {
-				$failures = Batch_Report::FAILED === $outcome ? $failures + 1 : 0;
-			}
-
-			if ( $failures >= $max_failures ) {
-				$report->stop( Batch_Report::STOP_TOO_MANY_FAILURES );
-				break;
-			}
-		}
-
-		return $report;
+				return $outcome;
+			},
+			function ( int $attachment_id ): string {
+				return self::outcome_of( ( $this->submit )( $attachment_id, $this->still_wanted( $attachment_id ) ) );
+			},
+			$this->sleep,
+			$sleep_seconds,
+			$max_failures,
+			$progress
+		);
 	}
 
 	/**

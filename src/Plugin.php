@@ -115,6 +115,7 @@ class Plugin {
 		// instead of "command not found".
 		if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			\WP_CLI::add_command( 'ada-remediation sync-results', array( Batch_Command::class, 'run' ) );
+			\WP_CLI::add_command( 'ada-remediation reconcile', array( Reconcile_Command::class, 'run' ) );
 		}
 
 		if ( ! self::is_configured() ) {
