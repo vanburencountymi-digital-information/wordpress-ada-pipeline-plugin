@@ -212,6 +212,25 @@ class Batch_CommandTest extends TestCase
         $this->assertContains('Already in progress: 1', $said);
     }
 
+    public function test_a_manifest_is_a_dry_run_that_carries_on_from_the_keys_already_listed(): void
+    {
+        $runner = new Batch_Runner(
+            static function (): void {
+                throw new \LogicException('A dry run sends nothing.');
+            },
+            static fn (): string => '',
+            null,
+            static fn (): bool => false,
+            static fn (): bool => true
+        );
+        $builder = new Manifest_Builder(static fn (): string => 'docs/3.pdf', static fn (): string => 'abc', static fn (): bool => true);
+
+        $manifest = Batch_Command::build_manifest([3], ['docs/1.pdf' => 1], null, null, $runner, $builder);
+
+        $this->assertSame([['key' => 'docs/3.pdf', 'id' => 3, 'line' => "2,docs/3.pdf,3,abc\n"]], $manifest['entries']);
+        $this->assertSame([], $manifest['left_out']);
+    }
+
     public function manifest_runs(): array
     {
         return [

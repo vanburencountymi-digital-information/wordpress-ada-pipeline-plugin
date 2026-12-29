@@ -136,18 +136,19 @@ class Batch_Command {
 	 * @return int The exit code: 1 if a file the sync would send was left out, or writing failed.
 	 */
 	public static function write_manifest( array $ids, $stream, callable $say, ?Batch_Runner $runner = null, ?Manifest_Builder $builder = null ): int {
-		$report = ( $runner ?? new Batch_Runner() )->run( $ids, true );
-		$wanted = array_keys( $report->outcomes(), Batch_Report::WOULD_IMPORT, true );
-
-		foreach ( $report->summary_lines() as $line ) {
-			$say( $line );
-		}
-
-		$manifest = ( $builder ?? new Manifest_Builder() )->build(
-			$wanted,
+		$manifest = self::build_manifest(
+			$ids,
+			array(),
+			static function ( Batch_Report $report ) use ( $say ): void {
+				foreach ( $report->summary_lines() as $line ) {
+					$say( $line );
+				}
+			},
 			static function ( int $attachment_id, ?string $reason ) use ( $say ): void {
 				$say( sprintf( '%d: %s', $attachment_id, null === $reason ? 'listed' : 'LEFT OUT, ' . $reason ) );
-			}
+			},
+			$runner,
+			$builder
 		);
 
 		if ( ! Manifest_Builder::write_csv( $stream, $manifest['rows'] ) ) {
@@ -159,6 +160,31 @@ class Batch_Command {
 		$say( sprintf( 'Listed: %d. Left out: %d.', count( $manifest['rows'] ), count( $manifest['left_out'] ) ) );
 
 		return array() === $manifest['left_out'] ? 0 : 1;
+	}
+
+	/**
+	 * The manifest of the files a sync would send. Everything that decides what is in one is here and
+	 * in Manifest_Builder, so the command and anything else that makes one agree.
+	 *
+	 * @param int[]                 $ids       The selected attachments.
+	 * @param array<string, int>    $listed    Keys listed by earlier batches, each with its attachment.
+	 * @param callable|null         $on_report Takes the dry run's report, before any file is read.
+	 * @param callable|null         $progress  Called with each ID and why it was left out.
+	 * @param Batch_Runner|null     $runner    Defaults to the real one.
+	 * @param Manifest_Builder|null $builder   Defaults to the real one.
+	 * @return array{rows: array, entries: array<int, array{key: string, id: int, line: string}>, left_out: array<int, string>}
+	 */
+	public static function build_manifest( array $ids, array $listed = array(), ?callable $on_report = null, ?callable $progress = null, ?Batch_Runner $runner = null, ?Manifest_Builder $builder = null ): array {
+		// A dry run: without the `true`, listing the files would send them.
+		$report = ( $runner ?? new Batch_Runner() )->run( $ids, true );
+		if ( null !== $on_report ) {
+			$on_report( $report );
+		}
+
+		$wanted   = array_keys( $report->outcomes(), Batch_Report::WOULD_IMPORT, true );
+		$manifest = ( $builder ?? new Manifest_Builder() )->build( $wanted, $progress, $listed );
+
+		return $manifest + array( 'entries' => Manifest_Builder::entries( $manifest['rows'] ) );
 	}
 
 	/**

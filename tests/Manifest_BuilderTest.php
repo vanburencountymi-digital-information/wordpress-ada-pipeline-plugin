@@ -115,6 +115,23 @@ class Manifest_BuilderTest extends TestCase
         $this->assertFalse(Manifest_Builder::write_csv(fopen('php://memory', 'r'), [[1, 'docs/a.pdf', 7, 'abc']]));
     }
 
+    public function test_a_later_batch_carries_on_from_the_keys_already_listed(): void
+    {
+        $manifest = $this->builder([4 => ['key' => 'docs/a.pdf']])->build([3, 4], null, ['docs/a.pdf' => 1, 'docs/b.pdf' => 2]);
+
+        $this->assertCount(1, $manifest['rows']);
+        $this->assertSame([3, 'docs/3.pdf', 3], array_slice($manifest['rows'][0], 0, 3));
+        $this->assertSame([4 => 'same bucket key as attachment 1'], $manifest['left_out']);
+    }
+
+    public function test_rows_can_be_had_as_named_entries_with_their_lines(): void
+    {
+        $this->assertSame(
+            [['key' => 'docs/a, b.pdf', 'id' => 7, 'line' => "1,\"docs/a, b.pdf\",7,abc\n"]],
+            Manifest_Builder::entries([[1, 'docs/a, b.pdf', 7, 'abc']])
+        );
+    }
+
     public function test_an_uppercase_extension_is_fine(): void
     {
         $manifest = $this->builder([1 => ['key' => 'docs/REPORT.PDF']])->build([1]);

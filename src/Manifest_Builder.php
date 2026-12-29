@@ -63,16 +63,20 @@ class Manifest_Builder {
 	/**
 	 * The rows for these attachments, numbered from the lowest ID.
 	 *
+	 * A list too long for one request is built in batches: pass each batch the keys the earlier ones
+	 * listed, and numbering carries on and a repeated key is still left out.
+	 *
 	 * @param int[]         $ids      The attachments.
 	 * @param callable|null $progress Called with each ID and why it was left out (null if listed).
+	 * @param array         $listed   Keys listed by earlier batches, each with the attachment that has it.
 	 * @return array{rows: array<int, array{int, string, int, string}>, left_out: array<int, string>}
 	 */
-	public function build( array $ids, ?callable $progress = null ): array {
+	public function build( array $ids, ?callable $progress = null, array $listed = array() ): array {
 		sort( $ids );
 
 		$rows     = array();
 		$left_out = array();
-		$id_of    = array(); // Listed key => the attachment that has it.
+		$id_of    = $listed; // Listed key => the attachment that has it.
 
 		foreach ( $ids as $attachment_id ) {
 			$file   = $this->check( $attachment_id, $id_of );
@@ -80,7 +84,7 @@ class Manifest_Builder {
 
 			if ( null === $reason ) {
 				$id_of[ $file['key'] ] = $attachment_id;
-				$rows[]                = array( count( $rows ) + 1, $file['key'], $attachment_id, $file['hash'] );
+				$rows[]                = array( count( $listed ) + count( $rows ) + 1, $file['key'], $attachment_id, $file['hash'] );
 			} else {
 				$left_out[ $attachment_id ] = $reason;
 			}
@@ -131,6 +135,23 @@ class Manifest_Builder {
 		return array(
 			'key'  => $key,
 			'hash' => $hash,
+		);
+	}
+
+	/**
+	 * The rows with their parts named, for a caller that collects them a batch at a time.
+	 *
+	 * @param array $rows From build().
+	 * @return array<int, array{key: string, id: int, line: string}> Each row's key, attachment and CSV line.
+	 */
+	public static function entries( array $rows ): array {
+		return array_map(
+			static fn ( array $row ): array => array(
+				'key'  => $row[1],
+				'id'   => $row[2],
+				'line' => self::csv_line( $row ),
+			),
+			$rows
 		);
 	}
 
